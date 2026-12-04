@@ -26,6 +26,12 @@ If you have a Speakr instance, also run the read-only live checks:
 SPEAKR_URL=https://speakr.example.com SPEAKR_API_TOKEN=... uv run pytest -m live
 ```
 
+## Commits and pull requests
+
+Commit subjects and PR titles follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/): `type(scope): summary`, lowercase, imperative, about 72 characters, no full stop. Types: `feat`, `fix`, `docs`, `test`, `refactor`, `perf`, `build`, `ci`, `chore`. Add `!` after the type for a breaking change, such as `feat!: rename speakr_inquire`.
+
+Pull requests are squash-merged, and the PR title becomes the commit on `main`. Write the title as that commit. Put the why in the PR body, and keep it short: what changed, what you checked, anything a reviewer must know before merging.
+
 ## Planning changes
 
 This repo specifies behaviour with [OpenSpec](https://github.com/Fission-AI/OpenSpec). The current contract is in `openspec/specs/`. Put a change that adds or alters behaviour in `openspec/changes/<name>/`, with a proposal, spec deltas and tasks, and archive it into `openspec/specs/` once it lands. A bug fix that doesn't change the contract doesn't need one.
