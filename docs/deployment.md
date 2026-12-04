@@ -7,12 +7,12 @@ There are two ways to run the server.
 
 ## HTTP mode
 
-HTTP mode is stateless Streamable HTTP at `/mcp`. It answers in JSON, and needs no sticky sessions. The legacy HTTP+SSE transport is not served.
+HTTP mode is stateless Streamable HTTP at `/mcp`. It answers in JSON and needs no sticky sessions. It doesn't serve the legacy HTTP+SSE transport.
 
 It refuses to start without both of these:
 
-- `SPEAKR_MCP_HTTP_TOKEN`: a random string of at least 32 characters. Clients send it as `Authorization: Bearer <token>`. A token in the query string is never accepted.
-- `SPEAKR_MCP_ALLOWED_HOSTS`: the `Host` header values clients will use, comma-separated, with the port when clients use one, for example `speakr-mcp.lan:8000`. Requests with any other `Host` are refused. This blocks DNS-rebinding attacks from a browser.
+- `SPEAKR_MCP_HTTP_TOKEN`: a random string of at least 32 characters. Clients send it as `Authorization: Bearer <token>`. The server ignores a token in the query string.
+- `SPEAKR_MCP_ALLOWED_HOSTS`: the `Host` header values clients will use, comma-separated, with the port when clients use one, for example `speakr-mcp.lan:8000`. The server refuses any other `Host`, which blocks DNS-rebinding attacks from a browser.
 
 Generate a token with:
 
@@ -32,7 +32,7 @@ docker build -t speakr-mcp .
 docker run -d --name speakr-mcp --env-file .env -p 8000:8000 speakr-mcp
 ```
 
-Images built by CI are published to `ghcr.io/jjsmackay/speakr-mcp`.
+CI publishes images to `ghcr.io/jjsmackay/speakr-mcp`.
 
 With Docker Compose, next to Speakr:
 
@@ -67,7 +67,7 @@ claude mcp add --transport http speakr http://speakr-mcp.lan:8000/mcp \
 
 ## Things to know
 
-- **One Speakr user per instance.** The server holds one Speakr token, and every call acts as that user. Everyone who can reach an instance sees that user's recordings. For several people, run one instance each. Per-user sign-in through Speakr's token exchange is planned, not built.
+- **One Speakr user per instance.** The server holds one Speakr token, and every call acts as that user. Everyone who can reach an instance sees that user's recordings. For several people, run one instance each. Per-user sign-in through Speakr's token exchange is on the roadmap.
 - **Keep it private.** HTTP mode doesn't implement MCP OAuth. Run it on a private network or behind a VPN, not on the open internet. If you put a TLS reverse proxy in front, add the proxy's host name to `SPEAKR_MCP_ALLOWED_HOSTS`.
-- **Login gates in front of Speakr.** If Speakr sits behind Cloudflare Access or a similar gate, set `SPEAKR_URL` to an address that bypasses it, such as Speakr's address on your network. The gate redirects API calls to its login page, and the server stops at startup with a message saying so.
+- **Login gates in front of Speakr.** If Speakr sits behind Cloudflare Access or a similar gate, set `SPEAKR_URL` to an address that skips it, such as Speakr's address on your network. The gate redirects API calls to its login page, and the server stops at startup with a message saying so.
 - **Token scopes.** Read only is enough for the read tools. Add `process` for `speakr_inquire` and for re-processing, and `write` for updates. At startup the server logs the token's scopes, and warns when one a tool needs is missing.

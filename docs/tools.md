@@ -1,6 +1,6 @@
 # Tool reference
 
-Every tool returns structured content that matches its output schema, plus a one-line text summary. Fields with no value are left out. Every tool's annotations are set explicitly. Read tools are marked read-only. The write tools are marked destructive, because they overwrite what is there.
+Every tool returns structured content that matches its output schema, plus a one-line text summary. The server leaves out fields with no value. Every tool sets all four annotations: the read tools are read-only, and the write tools are destructive, because they overwrite what is there.
 
 Failures come back as tool errors (`isError: true`) with a message that says what to do, for example which scope the token is missing or which tool finds the right id.
 
@@ -83,7 +83,7 @@ Registered only with `SPEAKR_WRITE_TOOLS_ENABLED=true`.
 
 ### `speakr_recording_update`
 
-Change a recording's fields, or add and remove tags. Only the fields you pass are sent. All tag names are checked before anything changes, so an unknown name changes nothing. A call that would change nothing is refused.
+Change a recording's fields, or add and remove tags. The tool sends only the fields you pass. It checks every tag name before changing anything, so an unknown name changes nothing. It refuses a call that would change nothing.
 
 | Parameter | Type | Notes |
 |---|---|---|
@@ -96,7 +96,7 @@ Returns the title, the tags now on the recording, and `changed`, the list of fie
 
 ### `speakr_recording_process`
 
-Queue a recording to be transcribed or summarised again. Not idempotent: each call queues a new job.
+Queue a recording for transcription or summarising again. Each call queues a new job, so calling twice runs twice.
 
 | Parameter | Type | Notes |
 |---|---|---|
@@ -108,4 +108,4 @@ Queue a recording to be transcribed or summarised again. Not idempotent: each ca
 | `prompt_mode` | `replace`, `append` | `summarize` only: how `custom_prompt` relates to the usual prompt |
 | `additional_instructions` | string | `summarize` only: context for this run |
 
-Passing an argument that belongs to the other action is an error, not something silently ignored.
+The tool refuses an argument that belongs to the other action.
