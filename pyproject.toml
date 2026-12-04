@@ -1,0 +1,78 @@
+[project]
+name = "speakr-mcp"
+version = "0.1.0"
+description = "MCP server for Speakr: find, read and ask across recorded meetings"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+keywords = ["mcp", "model-context-protocol", "speakr", "transcription", "meetings", "claude"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Office/Business",
+    "Topic :: Multimedia :: Sound/Audio :: Speech",
+    "Typing :: Typed",
+]
+authors = [
+    { name = "jjsmackay", email = "94169011+jjsmackay@users.noreply.github.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    # FastMCP 4 is the line built on mcp 2.x; 3.x stays on mcp<2 and 2025-11-25 only.
+    "fastmcp>=4.2,<5",
+    "httpx>=0.28",
+    # mcp 2.3+ serves spec revisions 2025-11-25 and 2026-07-28; 3.x may drop the older one.
+    "mcp>=2.3,<3",
+    "pydantic>=2.12",
+    "uvicorn>=0.55.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/jjsmackay/speakr-mcp"
+Documentation = "https://github.com/jjsmackay/speakr-mcp/tree/main/docs"
+Issues = "https://github.com/jjsmackay/speakr-mcp/issues"
+Changelog = "https://github.com/jjsmackay/speakr-mcp/blob/main/CHANGELOG.md"
+
+[project.scripts]
+speakr-mcp = "speakr_mcp:main"
+
+[build-system]
+requires = ["uv_build>=0.11.25,<0.12.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "mypy>=2.4.1",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "respx>=0.23.1",
+    "ruff>=0.17.6",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "ASYNC", "RUF"]
+ignore = ["RUF001", "E501"]  # long lines are tool descriptions; ruff format handles code
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106"]
+
+[tool.mypy]
+plugins = ["pydantic.mypy"]
+strict = true
+python_version = "3.12"
+packages = ["speakr_mcp"]
+mypy_path = "src"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+markers = ["live: hits a real Speakr instance; needs SPEAKR_URL and SPEAKR_API_TOKEN"]
+addopts = "-m 'not live'"
