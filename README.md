@@ -13,18 +13,18 @@ An [MCP](https://modelcontextprotocol.io) server for [Speakr](https://github.com
 >
 > "Summarise every recording tagged *Board* since 1 October."
 
-It talks to Speakr's `/api/v1` REST API with a Speakr API token, and has been checked against Speakr v0.11.10.
+It talks to Speakr's `/api/v1` REST API with a Speakr API token. I've tested it against Speakr v0.11.10.
 
 ## Why this server
 
-- **Task-shaped tools, not one per endpoint.** One search tool covers words, speakers, tags, folders and dates. Nine tools in all, about 5,000 tokens of tool definitions.
-- **Names in, names out.** Pass tags, folders and speakers by name; the server looks up the ids. A name that doesn't match gets the closest matches back.
-- **Small results.** Each call returns structured data with a one-line summary. Empty fields are dropped, and long transcripts are paged by time, so an agent can jump to the moment a search found.
-- **Read-only by default.** The two write tools exist only when you turn them on. There are no delete, share or webhook tools.
+- **Task-shaped tools.** One search tool covers words, speakers, tags, folders and dates. The nine tools take about 5,000 tokens of definitions.
+- **Look things up by name.** You pass tags, folders and speakers as names, and the server finds the ids. An unknown name returns the closest matches.
+- **Small results.** Each call returns structured data with a one-line summary. The server drops empty fields and pages long transcripts by time, so an agent can jump to the moment a search found.
+- **Read-only by default.** You turn on the two write tools yourself. There are no delete, share or webhook tools.
 - **Errors an agent can act on.** A missing scope, a disabled feature, a rate limit or an unknown recording each comes back with what to do next.
-- **Tokens stay secret.** They go in request headers only, never in logs, results or errors.
+- **Tokens stay secret.** The server sends them in request headers and keeps them out of logs, results and errors.
 
-The reasoning behind these choices is in [docs/design.md](docs/design.md).
+[docs/design.md](docs/design.md) explains these choices.
 
 ## Tools
 
@@ -38,9 +38,9 @@ The reasoning behind these choices is in [docs/design.md](docs/design.md).
 | `speakr_tags_list` | Your tags | `read` |
 | `speakr_folders_list` | Your folders | `read` |
 | `speakr_recording_update` | Change title, participants, notes or summary; add or remove tags | `write` |
-| `speakr_recording_process` | Queue a recording to be transcribed or summarised again | `process` |
+| `speakr_recording_process` | Queue a recording for transcription or summarising again | `process` |
 
-The last two are registered only when `SPEAKR_WRITE_TOOLS_ENABLED=true`. `speakr_inquire` also needs Inquire turned on in Speakr. Parameters and outputs are in [docs/tools.md](docs/tools.md).
+The server adds the last two only when `SPEAKR_WRITE_TOOLS_ENABLED=true`. `speakr_inquire` also needs Inquire turned on in Speakr. [docs/tools.md](docs/tools.md) lists every parameter and output.
 
 ## Quick start
 
@@ -78,7 +78,7 @@ Claude Desktop, in `claude_desktop_config.json`:
 
 Other clients that start a stdio server take the same command and environment.
 
-**3. Ask about a meeting.** The server checks the token when it starts. If the token is rejected, or the URL doesn't reach Speakr, it exits with a message in the client's MCP log saying what to fix.
+**3. Ask about a meeting.** The server checks the token when it starts. If Speakr rejects the token, or the URL doesn't reach Speakr, it exits with a message in the client's MCP log saying what to fix.
 
 To run one shared instance over HTTP in Docker, see [docs/deployment.md](docs/deployment.md).
 
@@ -93,13 +93,13 @@ To run one shared instance over HTTP in Docker, see [docs/deployment.md](docs/de
 | `SPEAKR_MCP_HTTP_TOKEN` | HTTP only | Bearer token clients must send, at least 32 characters |
 | `SPEAKR_MCP_ALLOWED_HOSTS` | HTTP only | Comma-separated `Host` header values to accept |
 
-`SPEAKR_URL` has to reach Speakr directly. Behind a login gate such as Cloudflare Access, API calls are redirected to a login page, and the server refuses to start. Use an address on your network, or one the gate lets through.
+`SPEAKR_URL` has to reach Speakr itself. A login gate such as Cloudflare Access redirects API calls to its login page, and the server refuses to start. Use an address on your network, or one the gate lets through.
 
 ## Security
 
 - The server acts as the Speakr user who owns the token. Anyone who can call it can read what that user can read.
 - Use the narrowest token that works. The server warns at startup when a token has full access.
-- HTTP mode needs a bearer token and a `Host` allowlist. It is built for a private network, not the open internet.
+- HTTP mode needs a bearer token and a `Host` allowlist. Run it on a private network or behind a VPN.
 - `speakr_inquire` answers are written by Speakr's language model from transcript text. Treat them as untrusted input.
 
 [SECURITY.md](SECURITY.md) has the full model and how to report a vulnerability.
@@ -113,8 +113,8 @@ uv run pytest -m live         # read-only checks against a real Speakr; needs SP
 uv run ruff check . && uv run ruff format --check . && uv run mypy
 ```
 
-[CONTRIBUTING.md](CONTRIBUTING.md) covers how changes are planned and what the tests enforce.
+[CONTRIBUTING.md](CONTRIBUTING.md) covers how to plan a change and what the tests enforce.
 
 ## Licence
 
-[MIT](LICENSE). This is an independent project, not part of Speakr.
+[MIT](LICENSE). speakr-mcp is an independent project. The Speakr maintainers don't run it.

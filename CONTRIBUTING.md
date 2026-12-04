@@ -9,7 +9,7 @@ uv sync
 uv run pytest
 ```
 
-Python 3.12 and [uv](https://docs.astral.sh/uv/). No Speakr is needed for the unit tests, which mock it with respx.
+Python 3.12 and [uv](https://docs.astral.sh/uv/). The unit tests mock Speakr with respx, so you don't need a Speakr instance.
 
 ## Before you open a pull request
 
@@ -28,16 +28,16 @@ SPEAKR_URL=https://speakr.example.com SPEAKR_API_TOKEN=... uv run pytest -m live
 
 ## Planning changes
 
-Behaviour is specified with [OpenSpec](https://github.com/Fission-AI/OpenSpec). The current contract is in `openspec/specs/`. A change that adds or alters behaviour goes in `openspec/changes/<name>/`, with a proposal, spec deltas and tasks, and is archived into `openspec/specs/` once it lands. A bug fix that doesn't change the contract doesn't need one.
+This repo specifies behaviour with [OpenSpec](https://github.com/Fission-AI/OpenSpec). The current contract is in `openspec/specs/`. Put a change that adds or alters behaviour in `openspec/changes/<name>/`, with a proposal, spec deltas and tasks, and archive it into `openspec/specs/` once it lands. A bug fix that doesn't change the contract doesn't need one.
 
 ## Rules the tests enforce
 
 `tests/test_guardrails.py` fails when a tool breaks these:
 
 - The name is `speakr_` plus snake_case.
-- All four annotations are set explicitly.
+- It sets all four annotations.
 - It has an output schema, from a model in `models.py`.
-- It is listed in exactly one of `READ_TOOLS` and `WRITE_TOOLS`.
+- It appears in one of `READ_TOOLS` and `WRITE_TOOLS`, and not both.
 - The whole tool list stays under the cap in `tool_budget.json`. Raise the cap only in the change that needs it, and say why.
 
 ## Rules the tests can't enforce
