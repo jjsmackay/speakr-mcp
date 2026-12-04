@@ -15,3 +15,7 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    ignore:
+      # Python minor versions move by hand: both Dockerfile stages, .python-version and the CI matrix together.
+      - dependency-name: python
+        update-types: ["version-update:semver-minor"]
