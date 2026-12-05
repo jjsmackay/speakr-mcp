@@ -21,11 +21,17 @@ authors = [
 ]
 requires-python = ">=3.12"
 dependencies = [
+    # oauth mode derives its keys with HKDF and encrypts sign-in state with Fernet; 45 matches py-key-value's floor.
+    "cryptography>=45",
     # FastMCP 4 is the line built on mcp 2.x; 3.x stays on mcp<2 and 2025-11-25 only.
     "fastmcp>=4.2,<5",
     "httpx>=0.28",
+    # FastMCP fetches OIDC discovery with httpx2; its error types tell unreachable from a bad answer. FastMCP's floor.
+    "httpx2>=2.5,<3",
     # mcp 2.3+ serves spec revisions 2025-11-25 and 2026-07-28; 3.x may drop the older one.
     "mcp>=2.3,<3",
+    # oauth mode's encrypted on-disk state store; bounds match FastMCP 4.2's own pin.
+    "py-key-value-aio[filetree,wrappers-encryption]>=0.4.6,<0.6",
     "pydantic>=2.12",
     "uvicorn>=0.55.0",
 ]

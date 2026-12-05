@@ -7,7 +7,13 @@ import pytest
 import respx
 from fastmcp import Client
 
-from .conftest import TOKEN
+from speakr_mcp.client import SpeakrClient
+from speakr_mcp.errors import speakr_error
+from speakr_mcp.server import build_server
+
+from .conftest import CLIENT_ID, TOKEN, SignedIn, make_oauth_settings
+
+OAUTH_ERRORS: dict[str, Any] = {"client_id": CLIENT_ID}
 
 
 async def call_error(client: Client[Any], name: str, args: dict[str, Any]) -> str:
@@ -80,3 +86,71 @@ async def test_token_sent_in_header_only(api: respx.MockRouter, mcp_client: Clie
     request = route.calls.last.request
     assert request.headers["Authorization"] == f"Bearer {TOKEN}"
     assert TOKEN not in str(request.url)
+
+
+# -- oauth mode -----------------------------------------------------------------------
+
+
+def test_oauth_401_explains_sign_in() -> None:
+    error = speakr_error(401, {"error": "bad", "code": "invalid_token"}, scope="read", not_found="", **OAUTH_ERRORS)
+    text = str(error)
+    assert "did not accept your sign-in" in text
+    assert "SSO" in text
+    assert f"'{CLIENT_ID}'" in text
+    assert "SSO_API_ALLOWED_CLIENTS" in text
+    assert "API token" not in text
+    assert "SPEAKR_API_TOKEN" not in text
+    assert "Create" not in text and "create" not in text
+
+
+def test_oauth_missing_scope_names_sso_settings() -> None:
+    body = {"error": "x", "code": "insufficient_scope", "required_scopes": ["process"]}
+    text = str(speakr_error(403, body, scope="process", not_found="", **OAUTH_ERRORS))
+    assert "'process' scope" in text
+    assert "SSO_API_SCOPES" in text
+    assert "SSO_API_CLIENT_SCOPES" in text
+    assert "API token" not in text
+    assert "SPEAKR_API_TOKEN" not in text
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "expected"),
+    [
+        (404, {"code": "recording_not_found"}, "use the search"),
+        (429, {"code": "rate_limited"}, "Retry after"),
+        (403, {"code": "feature_disabled", "error": "Inquire is off"}, "turned off"),
+    ],
+)
+def test_oauth_other_errors_shared(status: int, body: dict[str, Any], expected: str) -> None:
+    oauth = str(speakr_error(status, body, scope="read", not_found="use the search", **OAUTH_ERRORS))
+    bearer = str(speakr_error(status, body, scope="read", not_found="use the search"))
+    assert oauth == bearer
+    assert expected in oauth
+
+
+async def test_oauth_401_through_a_tool(api: respx.MockRouter, signed_in: SignedIn) -> None:
+    upstream = "upstream-access-token-do-not-leak"
+    signed_in.as_person("person-a", upstream)
+    settings = make_oauth_settings()
+    api.get("/recordings/9").respond(401, json={"error": "unknown user", "code": "invalid_token"})
+    async with Client(build_server(settings, SpeakrClient(settings))) as client:
+        text = await call_error(client, "speakr_recording_get", {"recording_id": 9})
+    assert "SSO_API_ALLOWED_CLIENTS" in text
+    assert upstream not in text
+
+
+async def test_oauth_missing_scope_through_a_tool(api: respx.MockRouter, signed_in: SignedIn) -> None:
+    upstream = "upstream-access-token-do-not-leak"
+    signed_in.as_person("person-a", upstream)
+    settings = make_oauth_settings()
+    api.post("/inquire").respond(
+        403, json={"error": "missing scope", "code": "insufficient_scope", "required_scopes": ["process"]}
+    )
+    async with Client(build_server(settings, SpeakrClient(settings))) as client:
+        text = await call_error(client, "speakr_inquire", {"question": "What did we agree?"})
+    assert "'process' scope" in text
+    assert "SSO_API_SCOPES" in text
+    assert "SSO_API_CLIENT_SCOPES" in text
+    assert f"'{CLIENT_ID}'" in text
+    assert "SPEAKR_API_TOKEN" not in text
+    assert upstream not in text

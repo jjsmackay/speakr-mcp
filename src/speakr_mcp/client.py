@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import difflib
+import hashlib
 import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
 from fastmcp.exceptions import ToolError
+from fastmcp.server.dependencies import get_access_token
 
 from speakr_mcp import __version__
-from speakr_mcp.config import Settings
+from speakr_mcp.config import ConfigError, Settings
 from speakr_mcp.errors import redirected, speakr_error, unreachable
 
 RECORDING_NOT_FOUND = (
@@ -21,6 +25,35 @@ NAME_CACHE_SECONDS = 60.0
 INQUIRE_TIMEOUT_SECONDS = 120.0
 
 JSON = dict[str, Any]
+SHARED_PERSON = "-"
+
+
+@dataclass(frozen=True)
+class Caller:
+    """Who a Speakr call acts as: the bearer to send and the key for their name cache."""
+
+    token: str = field(repr=False)
+    person: str
+
+
+CallerSource = Callable[[], Caller]
+
+
+def configured_caller(token: str) -> CallerSource:
+    """stdio and `bearer` mode: every call acts as the one configured Speakr token."""
+    caller = Caller(token=token, person=SHARED_PERSON)
+    return lambda: caller
+
+
+def signed_in_caller() -> Caller:
+    """`oauth` mode: the upstream access token of the person on this request."""
+    access = get_access_token()
+    if access is None or not access.token:
+        raise ToolError("This request carries no sign-in. Reconnect the MCP client and sign in again.")
+    sub = access.subject or (access.claims or {}).get("sub")
+    # Without a subject, key the cache by the token itself: never shared, at worst a cache miss after refresh.
+    person = f"sub:{sub}" if sub else "token:" + hashlib.sha256(access.token.encode()).hexdigest()
+    return Caller(token=access.token, person=person)
 
 
 def _clean_params(params: dict[str, Any] | None) -> dict[str, str] | None:
@@ -40,24 +73,51 @@ def _clean_params(params: dict[str, Any] | None) -> dict[str, str] | None:
     return out
 
 
+def _new_http(settings: Settings, transport: httpx.AsyncBaseTransport | None = None) -> httpx.AsyncClient:
+    # No default Authorization header: each request carries its caller's bearer,
+    # so a missing per-request token can't fall back to a shared one.
+    return httpx.AsyncClient(
+        base_url=f"{settings.speakr_url}/api/v1",
+        headers={
+            "Accept": "application/json",
+            "User-Agent": f"speakr-mcp/{__version__}",
+        },
+        timeout=settings.timeout_seconds,
+        transport=transport,
+        follow_redirects=False,
+    )
+
+
 class SpeakrClient:
     def __init__(self, settings: Settings, transport: httpx.AsyncBaseTransport | None = None) -> None:
         self.base_url = settings.speakr_url
-        self._http = httpx.AsyncClient(
-            base_url=f"{settings.speakr_url}/api/v1",
-            headers={
-                "Authorization": f"Bearer {settings.api_token}",
-                "Accept": "application/json",
-                "User-Agent": f"speakr-mcp/{__version__}",
-            },
-            timeout=settings.timeout_seconds,
-            transport=transport,
-            follow_redirects=False,
-        )
-        self._names: dict[str, tuple[float, list[JSON]]] = {}
+        self._client_id = settings.oauth.client_id if settings.oauth else None
+        self._caller: CallerSource
+        if settings.oauth is not None:
+            self._caller = signed_in_caller
+        elif settings.api_token:
+            self._caller = configured_caller(settings.api_token)
+        else:
+            raise ConfigError("SPEAKR_API_TOKEN is required unless SPEAKR_MCP_AUTH=oauth")
+        self._http = _new_http(settings, transport)
+        self._names: dict[tuple[str, str], tuple[float, list[JSON]]] = {}
 
     async def aclose(self) -> None:
         await self._http.aclose()
+
+    async def _send(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
+        """One HTTP exchange. No answer and a redirect become tool errors; any other status is returned."""
+        try:
+            response = await self._http.request(method, path, **kwargs)
+        except httpx.HTTPError as exc:
+            raise unreachable(self.base_url, exc) from None
+        if response.is_redirect:
+            raise redirected(self.base_url, response.headers.get("Location", ""))
+        return response
+
+    async def get_unauthenticated(self, path: str) -> httpx.Response:
+        """A GET with no credentials at all, for public routes such as the SSO status."""
+        return await self._send("GET", path)
 
     async def request(
         self,
@@ -69,19 +129,18 @@ class SpeakrClient:
         params: dict[str, Any] | None = None,
         json: JSON | None = None,
         request_timeout: float | None = None,
+        caller: Caller | None = None,
     ) -> Any:
-        try:
-            response = await self._http.request(
-                method,
-                path,
-                params=_clean_params(params),
-                json=json,
-                timeout=request_timeout if request_timeout is not None else httpx.USE_CLIENT_DEFAULT,
-            )
-        except httpx.HTTPError as exc:
-            raise unreachable(self.base_url, exc) from None
-        if response.is_redirect:
-            raise redirected(self.base_url, response.headers.get("Location", ""))
+        """`caller` defaults to whoever this request acts as; pass one already resolved to reuse it."""
+        caller = caller if caller is not None else self._caller()
+        response = await self._send(
+            method,
+            path,
+            params=_clean_params(params),
+            json=json,
+            headers={"Authorization": f"Bearer {caller.token}"},
+            timeout=request_timeout if request_timeout is not None else httpx.USE_CLIENT_DEFAULT,
+        )
         if response.is_success:
             if response.status_code == 204 or not response.content:
                 return {}
@@ -102,6 +161,7 @@ class SpeakrClient:
             scope=scope,
             not_found=not_found,
             retry_after=response.headers.get("Retry-After"),
+            client_id=self._client_id,
         )
 
     # -- Reads ---------------------------------------------------------------
@@ -173,20 +233,25 @@ class SpeakrClient:
     async def folders(self, *, fresh: bool = False) -> list[JSON]:
         return await self._cached("folders", "/folders", fresh=fresh)
 
-    async def _cached(self, key: str, path: str, *, fresh: bool) -> list[JSON]:
+    async def _cached(self, kind: str, path: str, *, fresh: bool) -> list[JSON]:
+        """Tags and folders, cached per person: one person's names never resolve another's."""
+        caller = self._caller()
+        cache_key = (caller.person, kind)
         now = time.monotonic()
-        hit = self._names.get(key)
+        hit = self._names.get(cache_key)
         if hit and not fresh and now - hit[0] < NAME_CACHE_SECONDS:
             return hit[1]
-        result = await self.request("GET", path, scope="read")
+        result = await self.request("GET", path, scope="read", caller=caller)
         items: list[JSON]
         if isinstance(result, list):
             items = result
         elif isinstance(result, dict):
-            items = result.get(key, [])
+            items = result.get(kind, [])
         else:
             items = []
-        self._names[key] = (now, items)
+        # Drop expired entries on write, so people who signed in once don't stay in memory.
+        self._names = {k: v for k, v in self._names.items() if now - v[0] < NAME_CACHE_SECONDS}
+        self._names[cache_key] = (now, items)
         return items
 
     async def inquire(self, body: JSON) -> JSON:

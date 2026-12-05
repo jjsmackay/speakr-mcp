@@ -1,16 +1,20 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
 import respx
+import uvicorn
+from fastmcp.server.auth.oidc_proxy import OIDCConfiguration
 
 from speakr_mcp.cli import main
 from speakr_mcp.config import ConfigError
-from speakr_mcp.server import check_token
+from speakr_mcp.server import check_sso_status, check_token
 
-from .conftest import API, TOKEN, make_settings
+from .conftest import API, CLIENT_SECRET, DISCOVERY, OAUTH_ENV, TOKEN, make_oauth_settings, make_settings
 
 
 async def test_rejected_token_stops_startup() -> None:
@@ -76,3 +80,114 @@ def test_cli_http_exits_without_bearer(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(SystemExit) as info:
         main(["--transport", "http"])
     assert info.value.code == 2
+
+
+def oauth_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name, value in OAUTH_ENV.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("SPEAKR_API_TOKEN", raising=False)
+    monkeypatch.delenv("SPEAKR_MCP_HTTP_TOKEN", raising=False)
+
+
+def test_cli_oauth_stdio_refused(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    oauth_env(monkeypatch)
+    with respx.mock(assert_all_mocked=True) as net, pytest.raises(SystemExit) as info:
+        main(["--transport", "stdio"])
+    assert info.value.code == 2
+    assert "--transport http" in caplog.text
+    assert not net.calls
+
+
+# -- oauth mode -----------------------------------------------------------------------
+
+
+async def test_sso_status_ok_needs_no_credentials(caplog: pytest.LogCaptureFixture) -> None:
+    with respx.mock(base_url=API) as api:
+        route = api.get("/sso/status").respond(json={"enabled": True})
+        with caplog.at_level(logging.INFO):
+            await check_sso_status(make_oauth_settings())
+    assert "Authorization" not in route.calls.last.request.headers
+    assert "acts as themselves" in caplog.text
+
+
+async def test_sso_status_404_needs_newer_speakr() -> None:
+    with respx.mock(base_url=API) as api:
+        api.get("/sso/status").respond(404, json={"error": "not found"})
+        with pytest.raises(ConfigError, match=r"v0\.10\.21 or later"):
+            await check_sso_status(make_oauth_settings())
+
+
+async def test_sso_status_redirect_stops_startup() -> None:
+    with respx.mock(base_url=API) as api:
+        api.get("/sso/status").respond(302, headers={"Location": "https://acme.cloudflareaccess.com/login?kid=x"})
+        with pytest.raises(ConfigError, match="Cloudflare Access") as info:
+            await check_sso_status(make_oauth_settings())
+    assert "kid=" not in str(info.value)
+
+
+async def test_sso_status_unreachable_warns_and_continues(caplog: pytest.LogCaptureFixture) -> None:
+    with respx.mock(base_url=API) as api:
+        api.get("/sso/status").mock(side_effect=httpx.ConnectError("down"))
+        with caplog.at_level(logging.WARNING):
+            await check_sso_status(make_oauth_settings())
+    assert "Starting anyway" in caplog.text
+
+
+async def test_sso_status_server_error_warns(caplog: pytest.LogCaptureFixture) -> None:
+    with respx.mock(base_url=API) as api:
+        api.get("/sso/status").respond(503)
+        with caplog.at_level(logging.WARNING):
+            await check_sso_status(make_oauth_settings())
+    assert "HTTP 503" in caplog.text
+
+
+def oauth_cli_env(monkeypatch: pytest.MonkeyPatch, state_dir: Path) -> None:
+    oauth_env(monkeypatch)
+    monkeypatch.setenv("SPEAKR_MCP_STATE_DIR", str(state_dir))
+    monkeypatch.setattr(
+        OIDCConfiguration,
+        "get_oidc_configuration",
+        lambda *_, **__: OIDCConfiguration.model_validate(DISCOVERY),
+    )
+
+
+def test_cli_oauth_checks_sso_status_not_token(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    oauth_cli_env(monkeypatch, tmp_path)
+    served: dict[str, Any] = {}
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: served.update(app=app, **kwargs))
+    with respx.mock(base_url=API, assert_all_called=False) as api:
+        status = api.get("/sso/status").respond(json={"enabled": True})
+        token = api.get("/tokens/current").respond(json={"name": "t", "scopes": ["read"]})
+        main(["--transport", "http"])
+    assert status.called
+    assert not token.called
+    assert served["proxy_headers"] is False
+    paths = {getattr(r, "path", "") for r in served["app"].router.routes}
+    assert "/.well-known/oauth-authorization-server/speakr/acme" in paths
+
+
+def test_cli_oauth_old_speakr_exits(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    oauth_cli_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(uvicorn, "run", lambda *_, **__: pytest.fail("must not serve"))
+    with respx.mock(base_url=API) as api, pytest.raises(SystemExit) as info:
+        api.get("/sso/status").respond(404)
+        main(["--transport", "http"])
+    assert info.value.code == 2
+
+
+def test_cli_oauth_bad_discovery_exits(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    oauth_cli_env(monkeypatch, tmp_path)
+
+    def unreachable(*_: Any, **__: Any) -> OIDCConfiguration:
+        raise OSError("refused")
+
+    monkeypatch.setattr(OIDCConfiguration, "get_oidc_configuration", unreachable)
+    monkeypatch.setattr(uvicorn, "run", lambda *_, **__: pytest.fail("must not serve"))
+    with respx.mock(base_url=API) as api, pytest.raises(SystemExit) as info:
+        api.get("/sso/status").respond(json={})
+        main(["--transport", "http"])
+    assert info.value.code == 2
+    assert "SPEAKR_MCP_OIDC_DISCOVERY_URL" in caplog.text
+    assert CLIENT_SECRET not in caplog.text

@@ -9,7 +9,7 @@ import sys
 
 from speakr_mcp.client import SpeakrClient
 from speakr_mcp.config import ConfigError, Settings
-from speakr_mcp.server import build_server, check_token
+from speakr_mcp.server import build_server, check_sso_status, check_token
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -26,24 +26,30 @@ def main(argv: list[str] | None = None) -> None:
 
     try:
         settings = Settings.from_env()
+        settings.require_transport(args.transport)
+        if settings.oauth is not None:
+            asyncio.run(check_sso_status(settings))
+        else:
+            if args.transport == "http":
+                settings.require_http()
+            asyncio.run(check_token(settings))
+        mcp = build_server(settings, SpeakrClient(settings))
         if args.transport == "http":
-            settings.require_http()
-        asyncio.run(check_token(settings))
+            from speakr_mcp.http import build_http_app, build_oauth_app
+
+            app = build_oauth_app(mcp, settings) if settings.oauth is not None else build_http_app(mcp, settings)
     except ConfigError as exc:
         log.error("%s", exc)
         sys.exit(2)
 
-    client = SpeakrClient(settings)
-    mcp = build_server(settings, client)
     log.info("Write tools %s", "enabled" if settings.write_tools_enabled else "disabled")
-
     if args.transport == "stdio":
         mcp.run(transport="stdio", show_banner=False)
         return
 
     import uvicorn
 
-    from speakr_mcp.http import build_http_app
-
-    app = build_http_app(mcp, settings)
+    if settings.oauth is not None:
+        log.info("Sign-in mode: MCP endpoint %s/mcp", settings.oauth.public_url)
+    # Never trust X-Forwarded-*: every public URL comes from SPEAKR_MCP_PUBLIC_URL.
     uvicorn.run(app, host=args.host, port=args.port, log_level=args.log_level.lower(), proxy_headers=False)

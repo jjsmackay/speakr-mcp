@@ -8,7 +8,8 @@ COPY src ./src
 RUN uv sync --locked --no-dev --no-editable
 
 FROM python:3.14-slim-bookworm
-RUN useradd --system --uid 10001 --no-create-home speakr
+RUN useradd --system --uid 10001 --no-create-home speakr \
+ && install -d -o speakr -g speakr -m 0700 /var/lib/speakr-mcp
 COPY --from=build --chown=root:root /app/.venv /app/.venv
 ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1
 USER speakr

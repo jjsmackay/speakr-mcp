@@ -13,7 +13,7 @@ An [MCP](https://modelcontextprotocol.io) server for [Speakr](https://github.com
 >
 > "Summarise every recording tagged *Board* since 1 October."
 
-It talks to Speakr's `/api/v1` REST API with a Speakr API token. I've tested it against Speakr v0.11.10.
+It talks to Speakr's `/api/v1` REST API with a Speakr API token or, in HTTP sign-in mode, with each person's own single sign-on. I've tested it against Speakr v0.11.10.
 
 ## Why this server
 
@@ -80,26 +80,35 @@ Other clients that start a stdio server take the same command and environment.
 
 **3. Ask about a meeting.** The server checks the token when it starts. If Speakr rejects the token, or the URL doesn't reach Speakr, it exits with a message in the client's MCP log saying what to fix.
 
-To run one shared instance over HTTP in Docker, see [docs/deployment.md](docs/deployment.md).
+To run one shared instance over HTTP in Docker, see [docs/deployment.md](docs/deployment.md). It covers sign-in mode too, where several people use one instance and each acts in Speakr as themselves.
 
 ## Configuration
 
 | Variable | Needed | Meaning |
 |---|---|---|
 | `SPEAKR_URL` | yes | Speakr's base URL, such as `https://speakr.example.com` |
-| `SPEAKR_API_TOKEN` | yes | A Speakr API token |
+| `SPEAKR_API_TOKEN` | stdio and `bearer` | A Speakr API token. Must not be set in `oauth` mode |
 | `SPEAKR_WRITE_TOOLS_ENABLED` | no | `true` adds the two write tools. Off by default |
 | `SPEAKR_TIMEOUT_SECONDS` | no | Timeout for Speakr calls, default 30. Inquire always gets 120 |
-| `SPEAKR_MCP_HTTP_TOKEN` | HTTP only | Bearer token clients must send, at least 32 characters |
-| `SPEAKR_MCP_ALLOWED_HOSTS` | HTTP only | Comma-separated `Host` header values to accept |
+| `SPEAKR_MCP_AUTH` | no | HTTP auth mode: `bearer` (the default) or `oauth` |
+| `SPEAKR_MCP_HTTP_TOKEN` | HTTP `bearer` | Bearer token clients must send, at least 32 characters. Must not be set in `oauth` mode |
+| `SPEAKR_MCP_ALLOWED_HOSTS` | HTTP `bearer` | Comma-separated `Host` header values to accept. Optional in `oauth` mode, which always accepts the public URL's host on any port. Exact names, no wildcards; an entry with a port matches only that port |
+| `SPEAKR_MCP_PUBLIC_URL` | `oauth` | The https URL clients reach the server at, path included, such as `https://mcp.example.com/speakr`. The MCP endpoint is this plus `/mcp` |
+| `SPEAKR_MCP_OIDC_DISCOVERY_URL` | `oauth` | The OIDC provider's discovery URL, such as `https://sso.example.com/realms/acme/.well-known/openid-configuration` |
+| `SPEAKR_MCP_OIDC_CLIENT_ID` | `oauth` | This server's client ID at the provider |
+| `SPEAKR_MCP_OIDC_CLIENT_SECRET` | `oauth` | That client's secret |
+| `SPEAKR_MCP_OAUTH_KEY` | `oauth` | A random secret of at least 32 characters. Signs the server's tokens and encrypts its sign-in state |
+| `SPEAKR_MCP_STATE_DIR` | `oauth` | A writable directory for sign-in state. Put it on a volume |
+| `SPEAKR_MCP_OIDC_SCOPES` | no | Scopes to ask the provider for, default `openid profile email` |
 
 `SPEAKR_URL` has to reach Speakr itself. A login gate such as Cloudflare Access redirects API calls to its login page, and the server refuses to start. Use an address on your network, or one the gate lets through.
 
 ## Security
 
-- The server acts as the Speakr user who owns the token. Anyone who can call it can read what that user can read.
+- With a Speakr API token, the server acts as the Speakr user who owns the token. Anyone who can call it can read what that user can read.
 - Use the narrowest token that works. The server warns at startup when a token has full access.
-- HTTP mode needs a bearer token and a `Host` allowlist. Run it on a private network or behind a VPN.
+- HTTP `bearer` mode needs a bearer token and a `Host` allowlist. Run it on a private network or behind a VPN.
+- HTTP `oauth` mode holds no Speakr token. Each person signs in through the OIDC provider Speakr already uses, and Speakr applies that person's own access to every call.
 - `speakr_inquire` answers are written by Speakr's language model from transcript text. Treat them as untrusted input.
 
 [SECURITY.md](SECURITY.md) has the full model and how to report a vulnerability.

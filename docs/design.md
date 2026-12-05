@@ -24,15 +24,15 @@ The server turns each Speakr failure into a tool error (`isError: true`) that sa
 
 | Speakr says | The agent is told |
 |---|---|
-| 401 | The token is invalid, expired or revoked, and where to make a new one |
-| 403 `insufficient_scope` | Which scope the token lacks |
+| 401 | The token is invalid, expired or revoked, and where to make a new one. In sign-in mode: sign in to Speakr with SSO once to link the account, and the client ID the Speakr administrator adds to `SSO_API_ALLOWED_CLIENTS` |
+| 403 `insufficient_scope` | Which scope the token lacks. In sign-in mode: which scope, granted through `SSO_API_SCOPES` or `SSO_API_CLIENT_SCOPES` |
 | 403 `feature_disabled` | The feature is off on this Speakr instance; for Inquire, to search and read instead |
 | 404 | The recording doesn't exist or isn't visible, and to find the id with a search |
 | 429 | How many seconds to wait, from `Retry-After` |
 | 3xx | The URL doesn't reach Speakr itself, for example because of a login gate |
 | Unreachable | The URL, and to check Speakr is running |
 
-Error text never contains a token or a Speakr stack trace. The server masks unexpected exceptions.
+Error text never contains a token or a Speakr stack trace. The server masks unexpected exceptions. In sign-in mode the fix is never "make a new token": the person has no token to make.
 
 ## Writing
 
@@ -51,11 +51,32 @@ The server fails closed:
 - It exits when the token lacks `read`, because then no tool can work.
 - It warns, but still starts, when it can't reach Speakr, when a token lacks a scope that one tool needs, or when a token has full access.
 
+In sign-in mode there is no token to check. The server calls Speakr's unauthenticated `/api/v1/sso/status` instead, and exits on a redirect or a 404, which means a Speakr older than v0.10.21. That call can't tell whether Speakr accepts this server's client ID, so a misconfigured Speakr shows up on the first tool call, as the sign-in error naming the client ID. The server also exits when any sign-in setting is missing or invalid, when a shared token is set alongside them, or when it can't load the provider's discovery document.
+
 ## Transports
 
-stdio is the default. HTTP mode serves stateless Streamable HTTP at `/mcp`, so any replica can answer any request. It requires a bearer token, compared in constant time, and a `Host` allowlist, and it does not serve the legacy SSE transport. The server speaks MCP 2025-11-25 and 2026-07-28. The dependency pins in `pyproject.toml` say why each bound is there.
+stdio is the default. HTTP mode serves stateless Streamable HTTP at `/mcp`, so any replica can answer any request. In `bearer` mode it requires a bearer token, compared in constant time, and a `Host` allowlist. In `oauth` mode it serves at `<public URL path>/mcp` behind the sign-in described below. It does not serve the legacy SSE transport. The server speaks MCP 2025-11-25 and 2026-07-28. The dependency pins in `pyproject.toml` say why each bound is there.
+
+## Sign-in
+
+`bearer` mode holds one Speakr token, so everyone who reaches an instance acts as one Speakr user. `oauth` mode lets one instance serve many people, each acting as themselves, without holding any Speakr token.
+
+Speakr v0.10.21 and later accept an access token from the OIDC provider that signs people in to Speakr, when its client is in `SSO_API_ALLOWED_CLIENTS`. The server uses FastMCP's OIDC proxy to get each person such a token:
+
+1. An MCP client registers with the server (dynamic registration, or a client metadata document) and starts an authorization.
+2. The server shows a consent page naming the client. It defends against a client riding a session the person already has at the provider.
+3. The person signs in at the provider, through one confidential client the server holds there.
+4. The server stores the provider's tokens, encrypted, and gives the MCP client a token of its own. That token's audience is the server's MCP endpoint, path included, so a token minted for another server, or the provider's token itself, gets 401.
+5. On each request the server swaps its token for the person's provider token, refreshing it when it has expired. Each Speakr call sends that provider token as the bearer, and Speakr checks it and applies the person's recordings, shares and scopes.
+
+The provider token goes only to Speakr, never to the MCP client. The server never calls Speakr's token exchange: Speakr's guidance is that a tool server is never an exchange client, so a model can never mint a stored token. The HTTP client carries no default `Authorization` header in either mode, so a request without a person's token can't fall back to a shared one.
+
+The tag and folder name cache is kept per person, keyed by the provider's subject, so one person's names never resolve another's.
+
+The public URL may carry a path, so several servers can share one host behind a proxy that routes on the path. Every OAuth endpoint and metadata URL comes from that URL, never from request headers. The protected-resource and authorization-server metadata sit at the root with the path inserted, as RFC 9728 and RFC 8414 describe, and OIDC discovery sits under the path. Nothing answers at the bare root `/.well-known/` paths. A test pins the exact set of paths, so a FastMCP upgrade that moves a route fails loudly.
+
+Sign-in state (client registrations, sessions, provider tokens) lives on disk under `SPEAKR_MCP_STATE_DIR`, encrypted with Fernet. One secret, `SPEAKR_MCP_OAUTH_KEY`, drives both the encryption key and the key that signs the server's tokens, through HKDF with a different label for each, so the two keys never coincide. A wrong key makes the stored state unreadable, and the server treats that as signed out rather than failing. One instance per volume: there is no shared store for several replicas.
 
 ## Not built yet
 
-- **Per-user sign-in.** Speakr's `/api/v1/tokens/exchange` can trade a single-sign-on token for a scoped Speakr token. With it, one HTTP instance could serve many users, each acting as themselves. For now, it is one token per instance.
 - **Agent evaluations.** The unit tests check behaviour. Nothing yet measures whether an agent picks the right tool for a real question.
