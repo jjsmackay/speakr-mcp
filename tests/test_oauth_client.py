@@ -8,36 +8,15 @@ from typing import Any
 import pytest
 import respx
 from fastmcp import Client
-from fastmcp.server.auth import AccessToken
 
-from speakr_mcp import client as client_module
 from speakr_mcp.client import SpeakrClient
 from speakr_mcp.server import build_server
 from speakr_mcp.tools_read import READ_TOOLS
 
-from .conftest import TAGS, make_oauth_settings
+from .conftest import TAGS, SignedIn, make_oauth_settings
 
 TOKEN_A = "upstream-access-token-person-a"
 TOKEN_B = "upstream-access-token-person-b"
-
-
-class SignedIn:
-    """Stands in for the validated upstream token FastMCP's auth middleware puts on the request."""
-
-    def __init__(self) -> None:
-        self.current: AccessToken | None = None
-
-    def as_person(self, sub: str, token: str) -> None:
-        self.current = AccessToken(
-            token=token, client_id="mcp-client", scopes=["openid"], subject=sub, claims={"sub": sub}
-        )
-
-
-@pytest.fixture
-def signed_in(monkeypatch: pytest.MonkeyPatch) -> SignedIn:
-    holder = SignedIn()
-    monkeypatch.setattr(client_module, "get_access_token", lambda: holder.current)
-    return holder
 
 
 @pytest.fixture

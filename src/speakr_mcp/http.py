@@ -5,15 +5,17 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
-import hashlib
 import hmac
 import json
 import logging
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Collection, Sequence
 from pathlib import Path
 
+import httpx2
 from cryptography.fernet import Fernet
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from fastmcp import FastMCP
 from fastmcp.server.auth.oidc_proxy import OIDCProxy
 from fastmcp.server.http import HostOriginGuardMiddleware
@@ -23,12 +25,16 @@ from key_value.aio.stores.filetree import (
     FileTreeV1KeySanitizationStrategy,
 )
 from key_value.aio.wrappers.encryption import FernetEncryptionWrapper
+from pydantic import ValidationError
 from starlette.applications import Starlette
+from starlette.datastructures import Headers
 from starlette.middleware import Middleware
-from starlette.routing import BaseRoute, Mount, Route
+from starlette.responses import Response
+from starlette.routing import Mount, Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from speakr_mcp.config import ConfigError, OAuthSettings, Settings
+from speakr_mcp.server import health
 
 log = logging.getLogger("speakr_mcp")
 
@@ -90,14 +96,17 @@ KEY_SALT = b"speakr-mcp oauth"
 JWT_KEY_INFO = b"speakr-mcp jwt signing key v1"
 STATE_KEY_INFO = b"speakr-mcp state encryption key v1"
 STATE_CULL_SECONDS = 3600.0
+TOKEN_REFRESH_MARGIN_SECONDS = 60
+MAX_CAUSE = 200
+MIN_REDACTABLE = 8
+LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 AS_METADATA = "/.well-known/oauth-authorization-server"
-PROTECTED_RESOURCE = "/.well-known/oauth-protected-resource"
+OIDC_DISCOVERY = "/.well-known/openid-configuration"
 
 
 def derive_key(secret: str, info: bytes) -> bytes:
     """HKDF-SHA256 (RFC 5869), 32 bytes. One secret, a different `info` per use, so the keys never coincide."""
-    prk = hmac.new(KEY_SALT, secret.encode(), hashlib.sha256).digest()
-    return hmac.new(prk, info + b"\x01", hashlib.sha256).digest()
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=KEY_SALT, info=info).derive(secret.encode())
 
 
 def open_state_store(oauth: OAuthSettings) -> FileTreeStore:
@@ -133,12 +142,47 @@ def build_oauth_provider(oauth: OAuthSettings, store: FileTreeStore) -> OIDCProx
             # The provider always gets the configured scopes, even when an MCP client asks for none.
             extra_authorize_params={"scope": " ".join(oauth.scopes)},
             require_authorization_consent=True,
+            # Refresh the upstream token when it has under a minute left, so a tool call never carries a stale one.
+            token_expiry_threshold_seconds=TOKEN_REFRESH_MARGIN_SECONDS,
         )
-    except Exception as exc:
+    except httpx2.HTTPStatusError as exc:
+        status = exc.response.status_code
+        fix = (
+            "It redirects; set it to the address it redirects to"
+            if 300 <= status < 400
+            else "Check it is the provider's discovery document"
+        )
+        raise ConfigError(f"SPEAKR_MCP_OIDC_DISCOVERY_URL answered HTTP {status}. {fix}.") from None
+    except (httpx2.RequestError, OSError) as exc:
         raise ConfigError(
             f"Could not load the OIDC discovery document from SPEAKR_MCP_OIDC_DISCOVERY_URL ({type(exc).__name__}). "
             "Check the URL and that the provider is reachable from this server."
         ) from None
+    except Exception as exc:
+        raise ConfigError(
+            "The OIDC discovery document from SPEAKR_MCP_OIDC_DISCOVERY_URL could not be used "
+            f"({_cause(exc, oauth)}). Check the URL names the provider's discovery document."
+        ) from None
+
+
+def _cause(exc: Exception, oauth: OAuthSettings) -> str:
+    """`Type: short description` of `exc`, never carrying the client secret or the OAuth key.
+
+    Longer secrets are redacted first, so one that contains the other leaves nothing behind. A secret
+    too short to redact safely (it would match ordinary text) leaves out the description: type only.
+    """
+    name = type(exc).__name__
+    secrets = sorted((s for s in (oauth.client_secret, oauth.oauth_key) if s), key=len, reverse=True)
+    if any(len(secret) < MIN_REDACTABLE for secret in secrets):
+        return name
+    if isinstance(exc, ValidationError):
+        text = "; ".join(f"{'.'.join(str(p) for p in e['loc']) or 'document'}: {e['msg']}" for e in exc.errors())
+    else:
+        text = str(exc)
+    for secret in secrets:
+        text = text.replace(secret, "***")
+    text = text if len(text) <= MAX_CAUSE else text[: MAX_CAUSE - 1] + "…"
+    return f"{name}: {text}"
 
 
 async def _cull_state(store: FileTreeStore) -> None:
@@ -151,11 +195,41 @@ async def _cull_state(store: FileTreeStore) -> None:
         await asyncio.sleep(STATE_CULL_SECONDS)
 
 
-def _route(routes: list[BaseRoute], path: str) -> Route:
-    for route in routes:
-        if isinstance(route, Route) and route.path == path:
-            return route
-    raise RuntimeError(f"FastMCP no longer serves {path}; check the route layout after upgrading it")
+def _split_host(value: str) -> tuple[str, str | None]:
+    """A Host header value as (lower-case host, port or None). IPv6 literals lose their brackets."""
+    value = value.strip().lower()
+    if value.startswith("["):
+        host, _, rest = value[1:].partition("]")
+        return host, rest[1:] if rest.startswith(":") else None
+    if value.count(":") == 1:
+        host, _, port = value.partition(":")
+        return host, port
+    return value, None
+
+
+class StrictHostGuard:
+    """`oauth` mode: the Host header must name the public host or one of SPEAKR_MCP_ALLOWED_HOSTS.
+
+    An entry with a port matches only that port; one without matches any port. Loopback names
+    are not allowed by default, except on GET or HEAD of the health paths for the container health check.
+    """
+
+    def __init__(self, app: ASGIApp, allowed_hosts: Sequence[str], health_paths: Collection[str]) -> None:
+        self.app = app
+        self._allowed = [_split_host(h) for h in allowed_hosts]
+        self._health_paths = frozenset(health_paths)
+
+    def _host_allowed(self, scope: Scope) -> bool:
+        host, port = _split_host(Headers(scope=scope).get("host", ""))
+        if any(host == name and expected in (None, port) for name, expected in self._allowed):
+            return True
+        return scope["method"] in {"GET", "HEAD"} and scope["path"] in self._health_paths and host in LOOPBACK_HOSTS
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or self._host_allowed(scope):
+            await self.app(scope, receive, send)
+            return
+        await Response("Misdirected Request", status_code=421)(scope, receive, send)
 
 
 def build_oauth_app(mcp: FastMCP, settings: Settings) -> Starlette:
@@ -167,10 +241,11 @@ def build_oauth_app(mcp: FastMCP, settings: Settings) -> Starlette:
     `/.well-known/` paths when there is a prefix. Every URL comes from SPEAKR_MCP_PUBLIC_URL.
     """
     oauth = settings.oauth
-    if settings.auth_mode != "oauth" or oauth is None:
+    if oauth is None:
         raise ConfigError("build_oauth_app needs SPEAKR_MCP_AUTH=oauth and its settings")
     store = open_state_store(oauth)
-    mcp.auth = build_oauth_provider(oauth, store)
+    provider = build_oauth_provider(oauth, store)
+    mcp.auth = provider
     inner = mcp.http_app(
         path="/mcp",
         transport="http",
@@ -178,15 +253,16 @@ def build_oauth_app(mcp: FastMCP, settings: Settings) -> Starlette:
         json_response=True,
         host_origin_protection=False,  # the outer app guards every path, metadata included
     )
+    # The mounted copies of the discovery documents would answer at <prefix>/.well-known/...
+    inner.router.routes = [
+        r for r in inner.router.routes if not (isinstance(r, Route) and r.path.startswith("/.well-known/"))
+    ]
     prefix = oauth.path_prefix
-    routes = inner.router.routes
-    as_metadata = _route(routes, AS_METADATA)
-    resource_metadata = _route(routes, f"{PROTECTED_RESOURCE}{prefix}/mcp")
-    health = _route(routes, "/health")
-    inner.router.routes = [r for r in routes if not (isinstance(r, Route) and r.path.startswith("/.well-known/"))]
-
-    def metadata_route(path: str, source: Route) -> Route:
-        return Route(path, endpoint=source.endpoint, methods=list(source.methods or ["GET"]))
+    # FastMCP's root-level discovery routes, less its OIDC aliases: those go under the prefix instead.
+    well_known = [r for r in provider.get_well_known_routes(mcp_path="/mcp") if not r.path.startswith(OIDC_DISCOVERY)]
+    as_metadata = next((r for r in well_known if r.path == f"{AS_METADATA}{prefix}"), None)
+    if as_metadata is None:
+        raise RuntimeError(f"FastMCP no longer serves {AS_METADATA}{prefix}; check the routes after upgrading it")
 
     @contextlib.asynccontextmanager
     async def lifespan(_: Starlette) -> AsyncIterator[None]:
@@ -201,20 +277,27 @@ def build_oauth_app(mcp: FastMCP, settings: Settings) -> Starlette:
 
     return Starlette(
         routes=[
-            metadata_route(resource_metadata.path, resource_metadata),
-            metadata_route(f"{AS_METADATA}{prefix}", as_metadata),
-            metadata_route(f"{prefix}/.well-known/openid-configuration", as_metadata),
-            Route("/health", endpoint=health.endpoint, methods=["GET"]),
+            *well_known,
+            Route(f"{prefix}{OIDC_DISCOVERY}", endpoint=as_metadata.endpoint, methods=list(as_metadata.methods or [])),
+            Route("/health", endpoint=health, methods=["GET"]),
             Mount(prefix, app=inner),
         ],
         middleware=[
             Middleware(
-                HostOriginGuardMiddleware,
+                StrictHostGuard,
+                # The public host on any port: the TLS proxy may or may not pass the port on.
                 allowed_hosts=[oauth.host, *settings.allowed_hosts],
+                health_paths={"/health", f"{prefix}/health"},
+            ),
+            # FastMCP's guard for Origin only: its Host allowlist always admits loopback names, so StrictHostGuard
+            # checks Host and this one is told every host is fine.
+            Middleware(
+                HostOriginGuardMiddleware,
+                allowed_hosts=["*"],
                 # Behind the TLS proxy the request looks like http; the browser's origin is the public https one.
                 allowed_origins=[oauth.origin],
                 mode="strict",
-            )
+            ),
         ],
         lifespan=lifespan,
     )

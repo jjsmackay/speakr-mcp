@@ -92,7 +92,7 @@ To run one shared instance over HTTP in Docker, see [docs/deployment.md](docs/de
 | `SPEAKR_TIMEOUT_SECONDS` | no | Timeout for Speakr calls, default 30. Inquire always gets 120 |
 | `SPEAKR_MCP_AUTH` | no | HTTP auth mode: `bearer` (the default) or `oauth` |
 | `SPEAKR_MCP_HTTP_TOKEN` | HTTP `bearer` | Bearer token clients must send, at least 32 characters. Must not be set in `oauth` mode |
-| `SPEAKR_MCP_ALLOWED_HOSTS` | HTTP `bearer` | Comma-separated `Host` header values to accept. Optional in `oauth` mode, which always accepts the public URL's host |
+| `SPEAKR_MCP_ALLOWED_HOSTS` | HTTP `bearer` | Comma-separated `Host` header values to accept. Optional in `oauth` mode, which always accepts the public URL's host on any port. Exact names, no wildcards; an entry with a port matches only that port |
 | `SPEAKR_MCP_PUBLIC_URL` | `oauth` | The https URL clients reach the server at, path included, such as `https://mcp.example.com/speakr`. The MCP endpoint is this plus `/mcp` |
 | `SPEAKR_MCP_OIDC_DISCOVERY_URL` | `oauth` | The OIDC provider's discovery URL, such as `https://sso.example.com/realms/acme/.well-known/openid-configuration` |
 | `SPEAKR_MCP_OIDC_CLIENT_ID` | `oauth` | This server's client ID at the provider |

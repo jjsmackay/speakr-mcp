@@ -6,8 +6,6 @@ from urllib.parse import urlsplit
 
 from fastmcp.exceptions import ToolError
 
-from speakr_mcp.config import AuthMode
-
 MAX_DETAIL = 300
 
 REPLACE_CREDENTIAL_HINT = (
@@ -28,21 +26,21 @@ def speakr_error(
     scope: str,
     not_found: str,
     retry_after: str | None = None,
-    auth_mode: AuthMode = "bearer",
     client_id: str | None = None,
 ) -> ToolError:
     """Build the ToolError for a failed Speakr response.
 
     `scope` is the token scope the call needs. `not_found` is the hint for a 404,
-    naming the tool that finds the right id. In `oauth` mode the credential is the
-    person's sign-in, so 401 and a missing scope get fixes for that instead of
-    telling them to make a token; `client_id` is this server's client at the provider.
+    naming the tool that finds the right id. `client_id` is set only in `oauth` mode:
+    it is this server's client at the provider. There the credential is the person's
+    sign-in, so 401 and a missing scope get fixes for that instead of telling them
+    to make a token.
     """
     body = body or {}
     code = str(body.get("code") or "")
     detail = _detail(str(body.get("error") or ""))
 
-    oauth = auth_mode == "oauth"
+    oauth = client_id is not None
     if status == 401 and oauth:
         return ToolError(
             "Speakr did not accept your sign-in. Sign in to Speakr once in a browser with single sign-on (SSO) "
@@ -86,21 +84,29 @@ def speakr_error(
     return ToolError(f"Speakr answered HTTP {status} ({code or 'error'}): {detail}")
 
 
-def redirected(base_url: str, location: str) -> ToolError:
+class SpeakrRedirected(ToolError):
+    """Speakr's address answered with a redirect instead of the API."""
+
+
+class SpeakrUnreachable(ToolError):
+    """No answer from Speakr's address at all."""
+
+
+def redirected(base_url: str, location: str) -> SpeakrRedirected:
     """A redirect means SPEAKR_URL points at a login gate or the wrong address, never at the API."""
     host = urlsplit(location).hostname or "another page"
     if host.endswith(".cloudflareaccess.com"):
-        return ToolError(
+        return SpeakrRedirected(
             f"Cloudflare Access is in front of {base_url} and redirected the call to its login page. "
             "Set SPEAKR_URL to an address that reaches Speakr directly, such as the LAN address."
         )
-    return ToolError(
+    return SpeakrRedirected(
         f"Speakr at {base_url} redirected the call to {host}. "
         "Check SPEAKR_URL points at Speakr itself, with the right scheme, not a login page or proxy."
     )
 
 
-def unreachable(base_url: str, exc: Exception) -> ToolError:
-    return ToolError(
+def unreachable(base_url: str, exc: Exception) -> SpeakrUnreachable:
+    return SpeakrUnreachable(
         f"Could not reach Speakr at {base_url} ({type(exc).__name__}). Check SPEAKR_URL and that Speakr is running."
     )

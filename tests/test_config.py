@@ -31,6 +31,13 @@ def test_bad_url_refused(raw: str) -> None:
         Settings.from_env({"SPEAKR_URL": raw, "SPEAKR_API_TOKEN": "t"})
 
 
+@pytest.mark.parametrize("raw", ["https://u:s3cret@speakr.example.com:99999", "ftp://u:s3cret@host", "u:s3cret@host"])
+def test_bad_url_never_echoes_credentials(raw: str) -> None:
+    with pytest.raises(ConfigError, match="SPEAKR_URL") as info:
+        Settings.from_env({"SPEAKR_URL": raw, "SPEAKR_API_TOKEN": "t"})
+    assert "s3cret" not in str(info.value)
+
+
 def test_secrets_not_in_repr() -> None:
     s = Settings.from_env(
         {"SPEAKR_URL": "https://s.test", "SPEAKR_API_TOKEN": TOKEN, "SPEAKR_MCP_HTTP_TOKEN": "z" * 40}
@@ -186,6 +193,12 @@ def test_public_url_invalid(raw: str) -> None:
     with pytest.raises(ConfigError, match="SPEAKR_MCP_PUBLIC_URL") as info:
         Settings.from_env(oauth_env(SPEAKR_MCP_PUBLIC_URL=raw))
     assert "pw" not in str(info.value)
+
+
+@pytest.mark.parametrize("raw", ["https://[mcp.example.com/x", "https://mcp.example.com:99999/x"])
+def test_public_url_malformed(raw: str) -> None:
+    with pytest.raises(ConfigError, match="SPEAKR_MCP_PUBLIC_URL must be an https URL"):
+        Settings.from_env(oauth_env(SPEAKR_MCP_PUBLIC_URL=raw))
 
 
 def test_discovery_url_invalid() -> None:

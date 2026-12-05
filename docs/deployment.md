@@ -72,7 +72,7 @@ claude mcp add --transport http speakr http://speakr-mcp.lan:8000/mcp \
 
 ## Sign-in mode (oauth)
 
-In `oauth` mode the server is an MCP OAuth authorization server in front of your OIDC provider. An MCP client registers with the server and sends the person to sign in. The server shows a consent page naming the client, then sends the person on to the provider. After they sign in, the client gets a token from this server, never the provider's. On each tool call the server sends that person's own provider access token to Speakr, and Speakr checks it and applies their recordings, shares and scopes. The server refreshes the provider token when it expires. It never calls Speakr's token exchange, and it never sees a Speakr API token.
+In `oauth` mode the server is an MCP OAuth authorization server in front of your OIDC provider. An MCP client registers with the server and sends the person to sign in. The server shows a consent page naming the client, then sends the person on to the provider. After they sign in, the client gets a token from this server, never the provider's. On each tool call the server sends that person's own provider access token to Speakr, and Speakr checks it and applies their recordings, shares and scopes. The server refreshes the provider token before use once it has 60 seconds or less left, so set the provider's access-token lifetime well above a minute (Keycloak's default of 5 minutes is fine). It never calls Speakr's token exchange, and it never sees a Speakr API token.
 
 It needs Speakr v0.10.21 or later, and an https address in front of it.
 
@@ -136,7 +136,13 @@ mcp.example.com {
 }
 ```
 
-The server accepts the public URL's host in the `Host` header, plus anything in `SPEAKR_MCP_ALLOWED_HOSTS`.
+The server checks the `Host` header on every request and answers anything else with 421:
+
+- The public URL's host is always allowed, on any port, whether or not the proxy passes the port on.
+- Each `SPEAKR_MCP_ALLOWED_HOSTS` entry is an exact name. An entry with a port, such as `speakr-mcp.lan:8000`, matches only that port; one without matches any port. There are no wildcards.
+- `localhost`, `127.0.0.1` and `::1` are refused, except for `GET` and `HEAD` on `/health` and `<prefix>/health`, so a container health check on the loopback address still works.
+
+Browser requests that carry an `Origin` header must come from the public URL's origin.
 
 ### 5. The state volume
 

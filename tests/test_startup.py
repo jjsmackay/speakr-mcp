@@ -14,7 +14,7 @@ from speakr_mcp.cli import main
 from speakr_mcp.config import ConfigError
 from speakr_mcp.server import check_sso_status, check_token
 
-from .conftest import API, BASE, CLIENT_SECRET, DISCOVERY, OAUTH_ENV, TOKEN, make_oauth_settings, make_settings
+from .conftest import API, CLIENT_SECRET, DISCOVERY, OAUTH_ENV, TOKEN, make_oauth_settings, make_settings
 
 
 async def test_rejected_token_stops_startup() -> None:
@@ -82,11 +82,15 @@ def test_cli_http_exits_without_bearer(monkeypatch: pytest.MonkeyPatch) -> None:
     assert info.value.code == 2
 
 
-def test_cli_oauth_stdio_refused(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+def oauth_env(monkeypatch: pytest.MonkeyPatch) -> None:
     for name, value in OAUTH_ENV.items():
         monkeypatch.setenv(name, value)
     monkeypatch.delenv("SPEAKR_API_TOKEN", raising=False)
     monkeypatch.delenv("SPEAKR_MCP_HTTP_TOKEN", raising=False)
+
+
+def test_cli_oauth_stdio_refused(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    oauth_env(monkeypatch)
     with respx.mock(assert_all_mocked=True) as net, pytest.raises(SystemExit) as info:
         main(["--transport", "stdio"])
     assert info.value.code == 2
@@ -138,12 +142,8 @@ async def test_sso_status_server_error_warns(caplog: pytest.LogCaptureFixture) -
 
 
 def oauth_cli_env(monkeypatch: pytest.MonkeyPatch, state_dir: Path) -> None:
-    for name, value in OAUTH_ENV.items():
-        monkeypatch.setenv(name, value)
-    monkeypatch.setenv("SPEAKR_URL", BASE)
+    oauth_env(monkeypatch)
     monkeypatch.setenv("SPEAKR_MCP_STATE_DIR", str(state_dir))
-    monkeypatch.delenv("SPEAKR_API_TOKEN", raising=False)
-    monkeypatch.delenv("SPEAKR_MCP_HTTP_TOKEN", raising=False)
     monkeypatch.setattr(
         OIDCConfiguration,
         "get_oidc_configuration",

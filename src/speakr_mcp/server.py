@@ -13,7 +13,7 @@ from starlette.responses import JSONResponse
 from speakr_mcp import __version__
 from speakr_mcp.client import SpeakrClient
 from speakr_mcp.config import ConfigError, Settings
-from speakr_mcp.errors import redirected, unreachable
+from speakr_mcp.errors import SpeakrRedirected, SpeakrUnreachable
 from speakr_mcp.tools_read import READ_TOOLS, register_read_tools
 from speakr_mcp.tools_write import WRITE_TOOLS, register_write_tools
 
@@ -27,6 +27,11 @@ use speakr_inquire. Tag, folder and speaker names come from the *_list tools.
 """
 
 
+async def health(_: Request) -> JSONResponse:
+    """GET /health: no credentials, no call to Speakr."""
+    return JSONResponse({"status": "ok", "version": __version__})
+
+
 def build_server(settings: Settings, client: SpeakrClient) -> FastMCP:
     mcp = FastMCP(
         name="speakr",
@@ -38,11 +43,7 @@ def build_server(settings: Settings, client: SpeakrClient) -> FastMCP:
     register_read_tools(mcp, client)
     if settings.write_tools_enabled:
         register_write_tools(mcp, client)
-
-    @mcp.custom_route("/health", methods=["GET"], include_in_schema=False)
-    async def health(_: Request) -> JSONResponse:
-        return JSONResponse({"status": "ok", "version": __version__})
-
+    mcp.custom_route("/health", methods=["GET"], include_in_schema=False)(health)
     return mcp
 
 
@@ -90,7 +91,7 @@ async def check_token(settings: Settings, transport: httpx.AsyncBaseTransport | 
             log.warning("Token lacks 'process'; speakr_inquire will return an error.")
 
 
-SSO_STATUS_PATH = "/api/v1/sso/status"
+SSO_STATUS_PATH = "/sso/status"
 
 
 async def check_sso_status(settings: Settings, transport: httpx.AsyncBaseTransport | None = None) -> None:
@@ -99,27 +100,20 @@ async def check_sso_status(settings: Settings, transport: httpx.AsyncBaseTranspo
     The call carries no credentials. Whether Speakr accepts this server's client ID only shows
     on the first tool call, as the sign-in error naming the client ID.
     """
-    async with httpx.AsyncClient(
-        base_url=settings.speakr_url,
-        headers={"Accept": "application/json", "User-Agent": f"speakr-mcp/{__version__}"},
-        timeout=settings.timeout_seconds,
-        transport=transport,
-        follow_redirects=False,
-    ) as http:
-        try:
-            response = await http.get(SSO_STATUS_PATH)
-        except httpx.HTTPError as exc:
-            log.warning(
-                "%s Starting anyway; tool calls will fail until Speakr is reachable.",
-                unreachable(settings.speakr_url, exc),
-            )
-            return
-    if response.is_redirect:
-        raise ConfigError(str(redirected(settings.speakr_url, response.headers.get("Location", ""))))
+    client = SpeakrClient(settings, transport=transport)
+    try:
+        response = await client.get_unauthenticated(SSO_STATUS_PATH)
+    except SpeakrUnreachable as exc:
+        log.warning("%s Starting anyway; tool calls will fail until Speakr is reachable.", exc)
+        return
+    except SpeakrRedirected as exc:
+        raise ConfigError(str(exc)) from None
+    finally:
+        await client.aclose()
     if response.status_code == 404:
         raise ConfigError(
-            f"Speakr at {settings.speakr_url} has no {SSO_STATUS_PATH}. oauth mode needs Speakr v0.10.21 or later; "
-            "upgrade Speakr, or use bearer mode with SPEAKR_API_TOKEN."
+            f"Speakr at {settings.speakr_url} has no /api/v1{SSO_STATUS_PATH}. oauth mode needs Speakr v0.10.21 "
+            "or later; upgrade Speakr, or use bearer mode with SPEAKR_API_TOKEN."
         )
     if not response.is_success:
         log.warning("Speakr answered the SSO status check with HTTP %s. Starting anyway.", response.status_code)

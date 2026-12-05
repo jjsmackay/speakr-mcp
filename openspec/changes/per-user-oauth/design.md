@@ -30,20 +30,21 @@ Alternatives: (a) point MCP clients straight at Keycloak (`KeycloakAuthProvider`
 
 **The upstream token goes to Speakr per request; no exchange.**
 `SpeakrClient.request` takes the bearer per call from a token source. In `bearer` mode and stdio the source returns the configured token; in `oauth` mode it returns `get_access_token().token`, and raises a tool error if there is none (which FastMCP's auth middleware should already have prevented). The `httpx.AsyncClient` no longer carries an `Authorization` default header in either mode, so a missing per-request token can't fall back to a shared one.
+The proxy runs with `token_expiry_threshold_seconds=60`: an upstream token with a minute or less left is refreshed before the call, so Speakr never gets one that expires in flight. The provider's access-token lifetime must be well above 60 seconds, or every call refreshes.
 
 **Per-person name cache.**
 The cache key becomes `(person, kind)`, where person is the upstream token's `sub` claim in `oauth` mode and a fixed key otherwise. Entries keep the 60-second lifetime. The cache stays in memory; it is small and losing it on restart costs one call.
 
 **App layout under the prefix.**
 `build_oauth_app` returns a Starlette app that:
-- mounts FastMCP's `http_app(path="/mcp")` at the public URL's path (no mount when the path is empty);
+- mounts FastMCP's `http_app(path="/mcp")` at the public URL's path, or at `""` when the path is empty (the inner app's routes can't be lifted out: FastMCP's request-context and authentication middleware and `app.state` live on that app, not on its routes);
 - serves at the root the path-inserted metadata FastMCP expects there (`/.well-known/oauth-protected-resource<prefix>/mcp`), plus `/.well-known/oauth-authorization-server<prefix>` (RFC 8414 path insertion for the issuer) and `<prefix>/.well-known/openid-configuration` (OIDC path appending), all returning the same authorization-server document;
 - removes or never registers the bare `/.well-known/...` routes at the root;
 - serves `GET /health` at the root for the container health check, and at `<prefix>/health` for the proxy route.
 Tests assert the exact set of answering paths, so a FastMCP upgrade that moves routes fails loudly.
 
 **Host allowlist and forwarded headers.**
-Keep FastMCP's `host_origin_protection` with `SPEAKR_MCP_ALLOWED_HOSTS` plus the public URL's host added automatically. uvicorn runs with `proxy_headers=False`, so `X-Forwarded-*` is never trusted; every URL comes from `SPEAKR_MCP_PUBLIC_URL`.
+The `oauth` app's outermost middleware is our own `StrictHostGuard`: the `Host` header must be the public URL's host (any port) or an exact `SPEAKR_MCP_ALLOWED_HOSTS` entry (an entry with a port matches only that port; no wildcards), else 421. Loopback names pass only on `GET`/`HEAD` of `/health` and `<prefix>/health`, for the container health check. FastMCP's `HostOriginGuardMiddleware` can't do the Host check alone: its allowlist always admits `localhost`, `127.0.0.1`, `::1` and the bind address, which the spec forbids. It stays behind our guard in strict mode with every host allowed, so FastMCP's Origin check still applies, with the public URL's origin as the allowed origin. `bearer` mode keeps FastMCP's guard as it was. uvicorn runs with `proxy_headers=False`, so `X-Forwarded-*` is never trusted; every URL comes from `SPEAKR_MCP_PUBLIC_URL`.
 
 **State store.**
 FastMCP's disk key-value store under `SPEAKR_MCP_STATE_DIR`, wrapped in FastMCP's Fernet encryption wrapper with a key derived from `SPEAKR_MCP_OAUTH_KEY` by HKDF with a fixed info string. The JWT signing key is derived from the same secret with a different info string, so one secret drives both and the two keys never coincide. A wrong key on restart makes stored entries undecryptable; the wrapper must treat that as a miss (sign-in again), not a crash. If FastMCP's wrapper raises instead, the store gets a thin wrapper that returns a miss and logs once.

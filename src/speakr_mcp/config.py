@@ -34,43 +34,66 @@ def _flag(value: str | None) -> bool:
     return (value or "").strip().lower() in TRUE_VALUES
 
 
-def _normalise_url(raw: str) -> str:
-    url = raw.strip().rstrip("/")
-    if url.endswith("/api/v1"):
-        url = url[: -len("/api/v1")]
-    parsed = urlparse(url)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        raise ConfigError(f"SPEAKR_URL must be an http(s) URL such as https://speakr.example.com, got {raw!r}")
-    if parsed.query or parsed.fragment or parsed.username or parsed.password:
-        raise ConfigError("SPEAKR_URL must not carry credentials, a query string or a fragment")
+def _check_url(url: str, name: str, *, schemes: frozenset[str], expected: str, allow_query: bool = False) -> str:
+    """Refuse a URL with the wrong scheme, no host, credentials or a fragment, and a query unless allowed.
+
+    `expected` is the whole message for a malformed URL, a wrong scheme or a missing host.
+    No message echoes the value. Credentials are checked first, on the raw text, so even a URL
+    that fails to parse is refused for carrying them.
+    """
+    no_query = "credentials or a fragment" if allow_query else "credentials, a query string or a fragment"
+    authority = re.split(r"[/?#]", url.split("://", 1)[-1], maxsplit=1)[0]
+    if "@" in authority:
+        raise ConfigError(f"{name} must not carry {no_query}")
+    try:
+        parsed = urlparse(url)
+        parsed.port  # noqa: B018 - raises ValueError for a port out of range
+    except ValueError:
+        raise ConfigError(expected) from None
+    if parsed.scheme not in schemes or not parsed.hostname:
+        raise ConfigError(expected)
+    if parsed.username or parsed.password or parsed.fragment or (not allow_query and (parsed.query or parsed.params)):
+        raise ConfigError(f"{name} must not carry {no_query}")
     return url
+
+
+HTTP_SCHEMES = frozenset({"http", "https"})
+
+
+def _normalise_url(raw: str) -> str:
+    url = raw.strip().rstrip("/").removesuffix("/api/v1")
+    return _check_url(
+        url,
+        "SPEAKR_URL",
+        schemes=HTTP_SCHEMES,
+        expected="SPEAKR_URL must be an http(s) URL such as https://speakr.example.com",
+    )
 
 
 def _public_url(raw: str) -> str:
     """An absolute https URL that may carry a path. The value is never echoed: it could hold credentials."""
-    url = raw.strip().rstrip("/")
-    parsed = urlparse(url)
-    if parsed.scheme != "https" or not parsed.hostname:
-        raise ConfigError(
+    return _check_url(
+        raw.strip().rstrip("/"),
+        "SPEAKR_MCP_PUBLIC_URL",
+        schemes=frozenset({"https"}),
+        expected=(
             "SPEAKR_MCP_PUBLIC_URL must be an https URL, such as https://mcp.example.com/speakr. "
             "Put a TLS proxy in front of the server; plain http is refused"
-        )
-    if parsed.query or parsed.fragment or parsed.username or parsed.password or parsed.params:
-        raise ConfigError("SPEAKR_MCP_PUBLIC_URL must not carry credentials, a query string or a fragment")
-    return url
+        ),
+    )
 
 
 def _discovery_url(raw: str) -> str:
-    url = raw.strip()
-    parsed = urlparse(url)
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-        raise ConfigError(
+    return _check_url(
+        raw.strip(),
+        "SPEAKR_MCP_OIDC_DISCOVERY_URL",
+        schemes=HTTP_SCHEMES,
+        expected=(
             "SPEAKR_MCP_OIDC_DISCOVERY_URL must be the provider's discovery URL, such as "
             "https://sso.example.com/realms/acme/.well-known/openid-configuration"
-        )
-    if parsed.username or parsed.password or parsed.fragment:
-        raise ConfigError("SPEAKR_MCP_OIDC_DISCOVERY_URL must not carry credentials or a fragment")
-    return url
+        ),
+        allow_query=True,
+    )
 
 
 @dataclass(frozen=True)
@@ -151,8 +174,12 @@ class Settings:
     http_token: str | None = field(default=None, repr=False)
     allowed_hosts: tuple[str, ...] = ()
     timeout_seconds: float = 30.0
-    auth_mode: AuthMode = "bearer"
     oauth: OAuthSettings | None = None
+
+    @property
+    def auth_mode(self) -> AuthMode:
+        """`oauth` when sign-in settings are present, else `bearer`."""
+        return "oauth" if self.oauth is not None else "bearer"
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
@@ -180,7 +207,6 @@ class Settings:
             http_token=(env.get("SPEAKR_MCP_HTTP_TOKEN") or "").strip() or None,
             allowed_hosts=hosts,
             timeout_seconds=timeout,
-            auth_mode="oauth" if oauth else "bearer",
             oauth=oauth,
         )
 

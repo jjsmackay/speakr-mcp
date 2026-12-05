@@ -6,16 +6,14 @@ import httpx
 import pytest
 import respx
 from fastmcp import Client
-from fastmcp.server.auth import AccessToken
 
-from speakr_mcp import client as client_module
 from speakr_mcp.client import SpeakrClient
 from speakr_mcp.errors import speakr_error
 from speakr_mcp.server import build_server
 
-from .conftest import CLIENT_ID, TOKEN, make_oauth_settings
+from .conftest import CLIENT_ID, TOKEN, SignedIn, make_oauth_settings
 
-OAUTH_ERRORS: dict[str, Any] = {"auth_mode": "oauth", "client_id": CLIENT_ID}
+OAUTH_ERRORS: dict[str, Any] = {"client_id": CLIENT_ID}
 
 
 async def call_error(client: Client[Any], name: str, args: dict[str, Any]) -> str:
@@ -130,16 +128,29 @@ def test_oauth_other_errors_shared(status: int, body: dict[str, Any], expected: 
     assert expected in oauth
 
 
-async def test_oauth_401_through_a_tool(api: respx.MockRouter, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_oauth_401_through_a_tool(api: respx.MockRouter, signed_in: SignedIn) -> None:
     upstream = "upstream-access-token-do-not-leak"
-    monkeypatch.setattr(
-        client_module,
-        "get_access_token",
-        lambda: AccessToken(token=upstream, client_id="c", scopes=[], subject="person-a"),
-    )
+    signed_in.as_person("person-a", upstream)
     settings = make_oauth_settings()
     api.get("/recordings/9").respond(401, json={"error": "unknown user", "code": "invalid_token"})
     async with Client(build_server(settings, SpeakrClient(settings))) as client:
         text = await call_error(client, "speakr_recording_get", {"recording_id": 9})
     assert "SSO_API_ALLOWED_CLIENTS" in text
+    assert upstream not in text
+
+
+async def test_oauth_missing_scope_through_a_tool(api: respx.MockRouter, signed_in: SignedIn) -> None:
+    upstream = "upstream-access-token-do-not-leak"
+    signed_in.as_person("person-a", upstream)
+    settings = make_oauth_settings()
+    api.post("/inquire").respond(
+        403, json={"error": "missing scope", "code": "insufficient_scope", "required_scopes": ["process"]}
+    )
+    async with Client(build_server(settings, SpeakrClient(settings))) as client:
+        text = await call_error(client, "speakr_inquire", {"question": "What did we agree?"})
+    assert "'process' scope" in text
+    assert "SSO_API_SCOPES" in text
+    assert "SSO_API_CLIENT_SCOPES" in text
+    assert f"'{CLIENT_ID}'" in text
+    assert "SPEAKR_API_TOKEN" not in text
     assert upstream not in text

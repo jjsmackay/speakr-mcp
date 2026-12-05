@@ -6,17 +6,20 @@ import base64
 import hashlib
 import secrets
 import time
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+import httpx2
 import pytest
 import respx
 from fastmcp.server.auth.jwt_issuer import JWTIssuer
 from fastmcp.server.auth.oauth_proxy.models import ClientCode
 from fastmcp.server.auth.oidc_proxy import OIDCConfiguration, OIDCProxy
 from fastmcp.server.auth.providers.jwt import JWTVerifier, RSAKeyPair
+from httpx import Response
 from mcp.shared.auth import OAuthClientInformationFull
 from pydantic import AnyUrl
 from starlette.applications import Starlette
@@ -24,10 +27,11 @@ from starlette.routing import Mount, Route
 from starlette.testclient import TestClient
 
 from speakr_mcp.client import SpeakrClient
-from speakr_mcp.config import ConfigError, Settings
+from speakr_mcp.config import ConfigError, OAuthSettings, Settings
 from speakr_mcp.http import (
     JWT_KEY_INFO,
     STATE_KEY_INFO,
+    _cause,
     build_oauth_app,
     build_oauth_provider,
     derive_key,
@@ -35,10 +39,18 @@ from speakr_mcp.http import (
 )
 from speakr_mcp.server import build_server
 
-from .conftest import CLIENT_ID, CLIENT_SECRET, DISCOVERY, OAUTH_KEY, UPSTREAM_ISSUER, make_oauth_settings
+from .conftest import (
+    CLIENT_ID,
+    CLIENT_SECRET,
+    DISCOVERY,
+    DISCOVERY_URL,
+    OAUTH_KEY,
+    PREFIX,
+    UPSTREAM_ISSUER,
+    make_oauth_settings,
+)
 
 PUBLIC = "https://mcp.example.com"
-PREFIX = "/speakr/acme"
 MCP_URL = f"{PUBLIC}{PREFIX}/mcp"
 METADATA_URL = f"{PUBLIC}/.well-known/oauth-protected-resource{PREFIX}/mcp"
 ACCEPT = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
@@ -99,7 +111,7 @@ def provider_of(app: Starlette) -> OIDCProxy:
     raise AssertionError("no mounted FastMCP app")
 
 
-async def sign_in(provider: OIDCProxy, upstream: str) -> str:
+async def sign_in(provider: OIDCProxy, upstream: str, expires_in: int = 300) -> str:
     """Register a client and redeem a code as if the person had just come back from the provider.
 
     Everything after the provider's callback is FastMCP's real code: the upstream tokens are stored
@@ -131,7 +143,7 @@ async def sign_in(provider: OIDCProxy, upstream: str) -> str:
             idp_tokens={
                 "access_token": upstream,
                 "token_type": "Bearer",
-                "expires_in": 300,
+                "expires_in": expires_in,
                 "refresh_token": "upstream-refresh-token",
                 "refresh_expires_in": 1800,
             },
@@ -144,6 +156,37 @@ async def sign_in(provider: OIDCProxy, upstream: str) -> str:
     assert auth_code is not None
     tokens = await provider.exchange_authorization_code(client, auth_code)
     return tokens.access_token
+
+
+def on_portal[T](client: TestClient, fn: Callable[..., Awaitable[T]], *args: Any) -> T:
+    """Run a coroutine on the test client's event loop, where the app's stores live."""
+    assert client.portal is not None
+    return client.portal.call(fn, *args)
+
+
+def sign_in_on(client: TestClient, app: Starlette, upstream: str, expires_in: int = 300) -> str:
+    return on_portal(client, sign_in, provider_of(app), upstream, expires_in)
+
+
+def start_authorize(http: TestClient, client_name: str | None = None, resource: str | None = None) -> Response:
+    """Register a public client and start an authorization-code flow with PKCE; returns the /authorize answer."""
+    registration: dict[str, Any] = {"redirect_uris": [REDIRECT], "token_endpoint_auth_method": "none"}
+    if client_name:
+        registration["client_name"] = client_name
+    reg = http.post(f"{PREFIX}/register", json=registration)
+    assert reg.status_code == 201, reg.text
+    verifier = secrets.token_urlsafe(48)
+    params = {
+        "response_type": "code",
+        "client_id": reg.json()["client_id"],
+        "redirect_uri": REDIRECT,
+        "code_challenge": base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("="),
+        "code_challenge_method": "S256",
+        "state": "s1",
+    }
+    if resource:
+        params["resource"] = resource
+    return http.get(f"{PREFIX}/authorize", params=params, follow_redirects=False)
 
 
 def rpc(method: str, params: dict[str, Any] | None = None, id_: int = 1) -> dict[str, Any]:
@@ -196,6 +239,16 @@ def test_keys_derived_apart() -> None:
     assert OAUTH_KEY.encode() not in (jwt_key, state_key)
 
 
+def test_derived_keys_pinned() -> None:
+    """Changing the derivation would sign everyone out and orphan the state store, so the bytes are fixed."""
+    assert derive_key(OAUTH_KEY, JWT_KEY_INFO).hex() == (
+        "a4d88261bd2be9934f94bc092e10e85fbb5305adf170edf9826faf0acb88b1aa"
+    )
+    assert derive_key(OAUTH_KEY, STATE_KEY_INFO).hex() == (
+        "fc70b3c06678688b8637b0ad7839e146acffc064e9c51a0ac6a04420bc3219bb"
+    )
+
+
 def test_provider_from_settings(tmp_path: Path) -> None:
     settings = make_oauth_settings(state_dir=str(tmp_path))
     assert settings.oauth is not None
@@ -209,8 +262,6 @@ def test_provider_from_settings(tmp_path: Path) -> None:
 
 
 def test_scopes_override_reach_metadata(tmp_path: Path) -> None:
-    from dataclasses import replace
-
     settings = make_oauth_settings(state_dir=str(tmp_path))
     assert settings.oauth is not None
     settings = replace(settings, oauth=replace(settings.oauth, scopes=("openid", "email")))
@@ -231,6 +282,74 @@ def test_unreachable_discovery_is_a_config_error(tmp_path: Path, monkeypatch: py
     assert OAUTH_KEY not in str(info.value)
 
 
+def test_discovery_network_error_says_unreachable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(*_: Any, **__: Any) -> OIDCConfiguration:
+        raise httpx2.ConnectTimeout("timed out")
+
+    monkeypatch.setattr(OIDCConfiguration, "get_oidc_configuration", fail)
+    with pytest.raises(ConfigError, match="reachable") as info:
+        oauth_app(tmp_path)
+    assert "ConnectTimeout" in str(info.value)
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [
+        (404, "answered HTTP 404. Check it is the provider's discovery document"),
+        (301, "answered HTTP 301. It redirects"),
+    ],
+)
+def test_discovery_http_status_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int, expected: str
+) -> None:
+    def answer(*_: Any, **__: Any) -> OIDCConfiguration:
+        request = httpx2.Request("GET", DISCOVERY_URL)
+        response = httpx2.Response(status, headers={"Location": "https://sso.example.com/elsewhere"}, request=request)
+        raise httpx2.HTTPStatusError("bad status", request=request, response=response)
+
+    monkeypatch.setattr(OIDCConfiguration, "get_oidc_configuration", answer)
+    with pytest.raises(ConfigError, match="SPEAKR_MCP_OIDC_DISCOVERY_URL") as info:
+        oauth_app(tmp_path)
+    assert expected in str(info.value)
+    assert "reachable" not in str(info.value)
+
+
+def _oauth(**changes: Any) -> OAuthSettings:
+    settings = make_oauth_settings()
+    assert settings.oauth is not None
+    return replace(settings.oauth, **changes)
+
+
+def test_cause_redacts_longer_secret_first() -> None:
+    key = "abcdefgh" * 6
+    oauth = _oauth(client_secret="abcdefghab", oauth_key=key)
+    cause = _cause(ValueError(f"saw {key} and abcdefghab"), oauth)
+    assert cause == "ValueError: saw *** and ***"
+    assert "abcdefgh" not in cause
+
+
+def test_cause_short_secret_gives_type_only() -> None:
+    oauth = _oauth(client_secret="e")
+    assert _cause(ValueError("the document needs an endpoint"), oauth) == "ValueError"
+
+
+def test_unusable_discovery_names_the_cause(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    incomplete = {k: v for k, v in DISCOVERY.items() if k != "jwks_uri"}
+
+    def load(*_: Any, **__: Any) -> OIDCConfiguration:
+        return OIDCConfiguration.model_validate(incomplete)
+
+    monkeypatch.setattr(OIDCConfiguration, "get_oidc_configuration", load)
+    with pytest.raises(ConfigError, match="SPEAKR_MCP_OIDC_DISCOVERY_URL") as info:
+        oauth_app(tmp_path)
+    message = str(info.value)
+    assert "ValidationError" in message
+    assert "jwks_uri" in message
+    assert "reachable" not in message
+    assert CLIENT_SECRET not in message
+    assert OAUTH_KEY not in message
+
+
 def test_unwritable_state_dir(tmp_path: Path) -> None:
     blocker = tmp_path / "file"
     blocker.write_text("not a directory")
@@ -242,7 +361,7 @@ def test_upstream_tokens_encrypted_at_rest(
     tmp_path: Path, app_and_settings: tuple[Starlette, Settings], http: TestClient, upstream_keys: RSAKeyPair
 ) -> None:
     upstream = upstream_token(upstream_keys)
-    http.portal.call(sign_in, provider_of(app_and_settings[0]), upstream)  # type: ignore[union-attr]
+    sign_in_on(http, app_and_settings[0], upstream)
     files = [p for p in (tmp_path / "state").rglob("*") if p.is_file()]
     assert files
     for path in files:
@@ -252,27 +371,7 @@ def test_upstream_tokens_encrypted_at_rest(
 
 
 def test_consent_page_names_the_client(http: TestClient) -> None:
-    reg = http.post(
-        f"{PREFIX}/register",
-        json={"client_name": "Kestrel Notes", "redirect_uris": [REDIRECT], "token_endpoint_auth_method": "none"},
-    )
-    assert reg.status_code == 201, reg.text
-    client_id = reg.json()["client_id"]
-    verifier = secrets.token_urlsafe(48)
-    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
-    res = http.get(
-        f"{PREFIX}/authorize",
-        params={
-            "response_type": "code",
-            "client_id": client_id,
-            "redirect_uri": REDIRECT,
-            "code_challenge": challenge,
-            "code_challenge_method": "S256",
-            "state": "s1",
-            "resource": MCP_URL,
-        },
-        follow_redirects=False,
-    )
+    res = start_authorize(http, client_name="Kestrel Notes", resource=MCP_URL)
     assert res.status_code in {302, 303, 307}, res.text
     location = res.headers["location"]
     assert location.startswith(f"{PUBLIC}{PREFIX}/consent?"), location
@@ -287,6 +386,42 @@ def test_consent_page_names_the_client(http: TestClient) -> None:
 
 def test_exact_paths(app_and_settings: tuple[Starlette, Settings]) -> None:
     assert answering_paths(app_and_settings[0]) == EXPECTED_PATHS
+
+
+def test_root_public_url(tmp_path: Path) -> None:
+    """No path in the public URL: everything answers at the root, and the documents agree on the issuer.
+
+    The issuer keeps the trailing slash pydantic's URL type adds ("https://mcp.example.com/"). FastMCP puts that
+    same string in the RFC 9207 `iss` of the authorization redirect and in its tokens, so it can't be dropped
+    from the documents alone.
+    """
+    settings = make_oauth_settings(state_dir=str(tmp_path))
+    assert settings.oauth is not None
+    settings = replace(settings, oauth=replace(settings.oauth, public_url=PUBLIC))
+    app = build_oauth_app(build_server(settings, SpeakrClient(settings)), settings)
+    assert answering_paths(app) == {
+        "/mcp",
+        "/.well-known/oauth-protected-resource/mcp",
+        "/.well-known/oauth-authorization-server",
+        "/.well-known/openid-configuration",
+        "/health",
+        "/authorize",
+        "/token",
+        "/register",
+        "/revoke",
+        "/auth/callback",
+        "/consent",
+    }
+    with TestClient(app, base_url=PUBLIC) as client:
+        resource = client.get("/.well-known/oauth-protected-resource/mcp").json()
+        assert resource["resource"] == f"{PUBLIC}/mcp"
+        issuers = resource["authorization_servers"]
+        assert [s.rstrip("/") for s in issuers] == [PUBLIC]
+        for path in ("/.well-known/oauth-authorization-server", "/.well-known/openid-configuration"):
+            body = client.get(path).json()
+            assert body["issuer"] == issuers[0], path
+            assert body["token_endpoint"] == f"{PUBLIC}/token"
+        assert provider_of(app).jwt_issuer.issuer == issuers[0]
 
 
 def test_mcp_under_prefix_only(http: TestClient) -> None:
@@ -361,6 +496,56 @@ def test_unknown_host_refused(http: TestClient, path: str) -> None:
     assert res.status_code in {400, 403, 421}
 
 
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "localhost:8000", "127.0.0.1:8000", "[::1]:8000"])
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("POST", f"{PREFIX}/mcp"),
+        ("GET", f"/.well-known/oauth-authorization-server{PREFIX}"),
+        ("POST", f"{PREFIX}/token"),
+    ],
+)
+def test_loopback_host_refused(http: TestClient, host: str, method: str, path: str) -> None:
+    res = http.request(method, path, headers={**ACCEPT, "Host": host}, json=rpc("tools/list"))
+    assert res.status_code == 421
+
+
+@pytest.mark.parametrize("host", ["localhost", "localhost:8000", "127.0.0.1", "[::1]:8000"])
+def test_health_answers_loopback(http: TestClient, host: str) -> None:
+    for path in ("/health", f"{PREFIX}/health"):
+        assert http.get(path, headers={"Host": host}).status_code == 200
+        assert http.head(path, headers={"Host": host}).status_code == 200
+    assert http.post("/health", headers={"Host": host}).status_code == 421
+
+
+def test_allowed_hosts_entry_with_port_must_match(tmp_path: Path) -> None:
+    app, _ = oauth_app(tmp_path, allowed_hosts=("speakr-mcp.lan:8000",))
+    with TestClient(app, base_url=PUBLIC) as client:
+        assert client.get(f"{PREFIX}/health", headers={"Host": "speakr-mcp.lan:8000"}).status_code == 200
+        assert client.get(f"{PREFIX}/health", headers={"Host": "speakr-mcp.lan:9000"}).status_code == 421
+
+
+@pytest.mark.parametrize(
+    ("public_url", "host"),
+    [
+        ("https://mcp.example.com:443/speakr", "mcp.example.com"),
+        ("https://mcp.example.com:443/speakr", "mcp.example.com:443"),
+        ("https://mcp.example.com/speakr", "mcp.example.com:443"),
+        ("https://mcp.example.com:8443/speakr", "mcp.example.com:8443"),
+    ],
+)
+def test_public_host_on_any_port(tmp_path: Path, public_url: str, host: str) -> None:
+    settings = make_oauth_settings(state_dir=str(tmp_path))
+    assert settings.oauth is not None
+    settings = replace(settings, oauth=replace(settings.oauth, public_url=public_url))
+    app = build_oauth_app(build_server(settings, SpeakrClient(settings)), settings)
+    with TestClient(app, base_url=public_url.removesuffix("/speakr")) as client:
+        assert client.get("/speakr/health", headers={"Host": host}).status_code == 200
+        res = client.get("/.well-known/oauth-authorization-server/speakr", headers={"Host": host})
+        assert res.status_code == 200
+        assert client.get("/speakr/health", headers={"Host": "other.example.com"}).status_code == 421
+
+
 def test_extra_allowed_host(tmp_path: Path) -> None:
     app, _ = oauth_app(tmp_path, allowed_hosts=("speakr-mcp.lan",))
     with TestClient(app, base_url=PUBLIC) as client:
@@ -391,7 +576,7 @@ def test_signed_in_call_reaches_speakr_as_the_person(
     app_and_settings: tuple[Starlette, Settings], http: TestClient, api: respx.MockRouter, upstream_keys: RSAKeyPair
 ) -> None:
     upstream = upstream_token(upstream_keys)
-    token = http.portal.call(sign_in, provider_of(app_and_settings[0]), upstream)  # type: ignore[union-attr]
+    token = sign_in_on(http, app_and_settings[0], upstream)
     assert token != upstream
     res = call_tool(http, token, "speakr_tags_list", {})
     assert res.status_code == 200, res.text
@@ -404,7 +589,7 @@ def test_token_for_another_resource_rejected(
     app_and_settings: tuple[Starlette, Settings], http: TestClient, api: respx.MockRouter, upstream_keys: RSAKeyPair
 ) -> None:
     provider = provider_of(app_and_settings[0])
-    token = http.portal.call(sign_in, provider, upstream_token(upstream_keys))  # type: ignore[union-attr]
+    token = sign_in_on(http, app_and_settings[0], upstream_token(upstream_keys))
     claims = provider.jwt_issuer.verify_token(token)
     other = JWTIssuer(
         issuer=str(provider.issuer_url),
@@ -415,11 +600,40 @@ def test_token_for_another_resource_rejected(
     assert not api.calls
 
 
+def test_near_expiry_upstream_token_refreshed_before_use(
+    app_and_settings: tuple[Starlette, Settings],
+    http: TestClient,
+    api: respx.MockRouter,
+    upstream_keys: RSAKeyPair,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under a minute left on the upstream token: the provider's token endpoint is called first."""
+    fresh = upstream_token(upstream_keys)
+    refreshes: list[dict[str, Any]] = []
+    post = httpx2.AsyncClient.post
+
+    async def token_endpoint(self: httpx2.AsyncClient, url: str, **kwargs: Any) -> httpx2.Response:
+        if url != DISCOVERY["token_endpoint"]:
+            return await post(self, url, **kwargs)
+        refreshes.append(kwargs["data"])
+        body = {"access_token": fresh, "token_type": "Bearer", "expires_in": 300, "refresh_token": "rotated"}
+        return httpx2.Response(200, json=body, request=httpx2.Request("POST", url))
+
+    monkeypatch.setattr(httpx2.AsyncClient, "post", token_endpoint)
+    stale = upstream_token(upstream_keys)
+    token = sign_in_on(http, app_and_settings[0], stale, expires_in=30)
+    res = call_tool(http, token, "speakr_tags_list", {})
+    assert res.status_code == 200, res.text
+    assert [r["grant_type"] for r in refreshes] == ["refresh_token"]
+    assert refreshes[0]["refresh_token"] == "upstream-refresh-token"
+    assert api.calls.last.request.headers["Authorization"] == f"Bearer {fresh}"
+
+
 def test_token_survives_restart(tmp_path: Path, api: respx.MockRouter, upstream_keys: RSAKeyPair) -> None:
     upstream = upstream_token(upstream_keys, sub="person-b")
     first, _ = oauth_app(tmp_path / "state")
     with TestClient(first, base_url=PUBLIC) as client:
-        token = client.portal.call(sign_in, provider_of(first), upstream)  # type: ignore[union-attr]
+        token = sign_in_on(client, first, upstream)
 
     second, _ = oauth_app(tmp_path / "state")
     with TestClient(second, base_url=PUBLIC) as client:
@@ -431,7 +645,7 @@ def test_token_survives_restart(tmp_path: Path, api: respx.MockRouter, upstream_
 def test_new_key_signs_everyone_out(tmp_path: Path, api: respx.MockRouter, upstream_keys: RSAKeyPair) -> None:
     first, _ = oauth_app(tmp_path / "state")
     with TestClient(first, base_url=PUBLIC) as client:
-        token = client.portal.call(sign_in, provider_of(first), upstream_token(upstream_keys))  # type: ignore[union-attr]
+        token = sign_in_on(client, first, upstream_token(upstream_keys))
 
     second, _ = oauth_app(tmp_path / "state", key="n" * 48)
     with TestClient(second, base_url=PUBLIC) as client:
@@ -448,14 +662,13 @@ def test_new_key_cannot_read_old_state(tmp_path: Path, upstream_keys: RSAKeyPair
     """
     first, _ = oauth_app(tmp_path / "state")
     with TestClient(first, base_url=PUBLIC) as client:
-        provider = provider_of(first)
-        token = client.portal.call(sign_in, provider, upstream_token(upstream_keys))  # type: ignore[union-attr]
-        claims = provider.jwt_issuer.verify_token(token)
+        token = sign_in_on(client, first, upstream_token(upstream_keys))
+        claims = provider_of(first).jwt_issuer.verify_token(token)
 
     def stored(app: Starlette, client: TestClient) -> tuple[Any, Any]:
         state = provider_of(app)
-        mapping = client.portal.call(state._jti_mapping_store.get, claims["jti"])  # type: ignore[union-attr]
-        registration = client.portal.call(state.get_client, claims["client_id"])  # type: ignore[union-attr]
+        mapping = on_portal(client, state._jti_mapping_store.get, claims["jti"])
+        registration = on_portal(client, state.get_client, claims["client_id"])
         return mapping, registration
 
     same, _ = oauth_app(tmp_path / "state")
@@ -483,21 +696,7 @@ def test_restart_keeps_metadata_stable(tmp_path: Path) -> None:
 
 def test_redirect_to_provider_carries_configured_scopes(http: TestClient) -> None:
     """After consent the person goes to the provider with this server's client and the configured scopes."""
-    reg = http.post(f"{PREFIX}/register", json={"redirect_uris": [REDIRECT], "token_endpoint_auth_method": "none"})
-    client_id = reg.json()["client_id"]
-    challenge = base64.urlsafe_b64encode(hashlib.sha256(b"v" * 50).digest()).decode().rstrip("=")
-    res = http.get(
-        f"{PREFIX}/authorize",
-        params={
-            "response_type": "code",
-            "client_id": client_id,
-            "redirect_uri": REDIRECT,
-            "code_challenge": challenge,
-            "code_challenge_method": "S256",
-            "state": "s1",
-        },
-        follow_redirects=False,
-    )
+    res = start_authorize(http)
     consent_url = res.headers["location"].removeprefix(PUBLIC)
     page = http.get(consent_url)
     txn_id = parse_qs(urlsplit(consent_url).query)["txn_id"][0]

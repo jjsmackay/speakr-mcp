@@ -963,6 +963,9 @@ filetree = [
 memory = [
     { name = "cachetools" },
 ]
+wrappers-encryption = [
+    { name = "cryptography" },
+]
 
 [[package]]
 name = "pycparser"
@@ -1469,9 +1472,12 @@ name = "speakr-mcp"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "cryptography" },
     { name = "fastmcp" },
     { name = "httpx" },
+    { name = "httpx2" },
     { name = "mcp" },
+    { name = "py-key-value-aio", extra = ["filetree", "wrappers-encryption"] },
     { name = "pydantic" },
     { name = "uvicorn" },
 ]
@@ -1487,9 +1493,12 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "cryptography", specifier = ">=45" },
     { name = "fastmcp", specifier = ">=4.2,<5" },
     { name = "httpx", specifier = ">=0.28" },
+    { name = "httpx2", specifier = ">=2.5,<3" },
     { name = "mcp", specifier = ">=2.3,<3" },
+    { name = "py-key-value-aio", extras = ["filetree", "wrappers-encryption"], specifier = ">=0.4.6,<0.6" },
     { name = "pydantic", specifier = ">=2.12" },
     { name = "uvicorn", specifier = ">=0.55.0" },
 ]
