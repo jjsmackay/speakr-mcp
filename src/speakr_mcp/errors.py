@@ -6,6 +6,8 @@ from urllib.parse import urlsplit
 
 from fastmcp.exceptions import ToolError
 
+from speakr_mcp.config import AuthMode
+
 MAX_DETAIL = 300
 
 REPLACE_CREDENTIAL_HINT = (
@@ -26,21 +28,37 @@ def speakr_error(
     scope: str,
     not_found: str,
     retry_after: str | None = None,
+    auth_mode: AuthMode = "bearer",
+    client_id: str | None = None,
 ) -> ToolError:
     """Build the ToolError for a failed Speakr response.
 
     `scope` is the token scope the call needs. `not_found` is the hint for a 404,
-    naming the tool that finds the right id.
+    naming the tool that finds the right id. In `oauth` mode the credential is the
+    person's sign-in, so 401 and a missing scope get fixes for that instead of
+    telling them to make a token; `client_id` is this server's client at the provider.
     """
     body = body or {}
     code = str(body.get("code") or "")
     detail = _detail(str(body.get("error") or ""))
 
+    oauth = auth_mode == "oauth"
+    if status == 401 and oauth:
+        return ToolError(
+            "Speakr did not accept your sign-in. Sign in to Speakr once in a browser with single sign-on (SSO) "
+            "to link your Speakr account, then try again. If it still fails, ask the Speakr administrator to add "
+            f"the client ID '{client_id}' to SSO_API_ALLOWED_CLIENTS."
+        )
     if status == 401:
         return ToolError(f"Speakr rejected the API token (invalid, expired or revoked). {REPLACE_CREDENTIAL_HINT}")
     if status == 403 and code == "insufficient_scope":
         needed = body.get("required_scopes") or [scope]
         names = ", ".join(str(s) for s in needed) if isinstance(needed, list) else scope
+        if oauth:
+            return ToolError(
+                f"Your sign-in lacks the '{names}' scope this tool needs. The Speakr administrator grants it "
+                f"through SSO_API_SCOPES, or SSO_API_CLIENT_SCOPES for the client ID '{client_id}'."
+            )
         return ToolError(
             f"The Speakr token lacks the '{names}' scope this tool needs. "
             f"Create a token that includes '{names}' (Account settings > API tokens > Custom) and set SPEAKR_API_TOKEN."

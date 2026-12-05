@@ -9,7 +9,7 @@ import sys
 
 from speakr_mcp.client import SpeakrClient
 from speakr_mcp.config import ConfigError, Settings
-from speakr_mcp.server import build_server, check_token
+from speakr_mcp.server import build_server, check_sso_status, check_token
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -26,9 +26,13 @@ def main(argv: list[str] | None = None) -> None:
 
     try:
         settings = Settings.from_env()
-        if args.transport == "http":
+        settings.require_transport(args.transport)
+        if args.transport == "http" and settings.auth_mode == "bearer":
             settings.require_http()
-        asyncio.run(check_token(settings))
+        if settings.auth_mode == "oauth":
+            asyncio.run(check_sso_status(settings))
+        else:
+            asyncio.run(check_token(settings))
     except ConfigError as exc:
         log.error("%s", exc)
         sys.exit(2)
@@ -42,8 +46,19 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     import uvicorn
+    from starlette.applications import Starlette
 
-    from speakr_mcp.http import build_http_app
+    from speakr_mcp.http import build_http_app, build_oauth_app
 
-    app = build_http_app(mcp, settings)
+    app: Starlette
+    if settings.oauth is not None:
+        try:
+            app = build_oauth_app(mcp, settings)
+        except ConfigError as exc:
+            log.error("%s", exc)
+            sys.exit(2)
+        log.info("Sign-in mode: MCP endpoint %s/mcp", settings.oauth.public_url)
+    else:
+        app = build_http_app(mcp, settings)
+    # Never trust X-Forwarded-*: every public URL comes from SPEAKR_MCP_PUBLIC_URL.
     uvicorn.run(app, host=args.host, port=args.port, log_level=args.log_level.lower(), proxy_headers=False)
