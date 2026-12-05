@@ -55,14 +55,18 @@ A request to the MCP endpoint without a valid token issued by this server SHALL 
 - **THEN** the answer is 401, its `WWW-Authenticate` header names `resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/speakr/acme/mcp"`, and Speakr receives no request
 
 ### Requirement: Discovery metadata under the prefix
-The server SHALL use the public URL as its OAuth issuer. It SHALL serve its protected-resource metadata at `/.well-known/oauth-protected-resource<prefix>/mcp`, and its authorization-server metadata at `/.well-known/oauth-authorization-server<prefix>` and at `<prefix>/.well-known/openid-configuration`, each naming that issuer exactly. It SHALL serve nothing at the bare root `/.well-known/` paths.
+The issuer SHALL be the public URL, with one trailing `/` when it has no path, and identical in every metadata document, token and redirect. Protected-resource metadata SHALL be at `/.well-known/oauth-protected-resource<prefix>/mcp`, and authorization-server metadata at `/.well-known/oauth-authorization-server<prefix>` and `<prefix>/.well-known/openid-configuration`. With a path, nothing SHALL be served at the bare root `/.well-known/` paths.
 
 #### Scenario: Authorization-server metadata
 - **WHEN** a client fetches `/.well-known/oauth-authorization-server/speakr/acme`
 - **THEN** the document's `issuer` is `https://mcp.example.com/speakr/acme` and its endpoints sit under that URL
 
+#### Scenario: Root public URL
+- **WHEN** the public URL is `https://mcp.example.com`
+- **THEN** every metadata document names the issuer `https://mcp.example.com/`, and so do the `iss` claim of issued tokens and the `iss` on the sign-in redirect
+
 #### Scenario: Bare root
-- **WHEN** a client fetches `/.well-known/oauth-authorization-server` or `/.well-known/oauth-protected-resource`
+- **WHEN** the public URL has a path and a client fetches `/.well-known/oauth-authorization-server` or `/.well-known/oauth-protected-resource`
 - **THEN** the answer is 404
 
 ### Requirement: Tokens are bound to this server

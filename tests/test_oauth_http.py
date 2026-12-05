@@ -416,7 +416,7 @@ def test_root_public_url(tmp_path: Path) -> None:
         resource = client.get("/.well-known/oauth-protected-resource/mcp").json()
         assert resource["resource"] == f"{PUBLIC}/mcp"
         issuers = resource["authorization_servers"]
-        assert [s.rstrip("/") for s in issuers] == [PUBLIC]
+        assert issuers == [f"{PUBLIC}/"]  # spec: a root public URL gets one trailing slash
         for path in ("/.well-known/oauth-authorization-server", "/.well-known/openid-configuration"):
             body = client.get(path).json()
             assert body["issuer"] == issuers[0], path
