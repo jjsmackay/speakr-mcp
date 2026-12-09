@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 - 2026-12-10
 
 - Recording timestamps from the read tools are UTC and end in `Z`. Speakr returned some without a zone, so an agent read a Brisbane morning meeting as the evening before.
 - Date filters take a date-time with an offset. Their descriptions say a bare date is a UTC day and how to ask for a local one.
@@ -9,6 +9,7 @@
 - The `speaker` filter without text is described as what it does: a match on title or participants.
 - `speakr_recording_update` sets the meeting date, the folder, and the inbox, starred and archived flags, in the same request as the other fields. A meeting date-time without an offset is refused. `create_missing_tags` creates unknown `add_tags` names as personal tags and lists them in `created_tags`.
 - New write tool `speakr_speakers_assign`: names the speakers in one recording, by diarisation label or current name. It never queues a summary.
+- Checked against Speakr v0.11.10 on a live instance, with write tools on.
 
 ## 0.1.0 - 2026-12-05
 
