@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 - unreleased
+## 0.1.0 - 2026-12-05
 
 - Read tools: `speakr_recordings_search`, `speakr_recording_get`, `speakr_transcript_get`, `speakr_inquire`, `speakr_speakers_list`, `speakr_tags_list`, `speakr_folders_list`.
 - Write toolset, off by default: `speakr_recording_update`, `speakr_recording_process`.
