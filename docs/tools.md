@@ -4,7 +4,9 @@ Every tool returns structured content that matches its output schema, plus a one
 
 Failures come back as tool errors (`isError: true`) with a message that says what to do, for example which scope the token is missing or which tool finds the right id.
 
-Dates are ISO dates such as `2026-11-30`. A date on its own covers that whole day.
+Every recording timestamp the tools return is UTC and ends in `Z`, for example `2026-12-08T22:00:00Z` for an 08:00 meeting in Brisbane. Convert it to the person's timezone before you show it. Calendar event times are the exception: they come from the invite as written and may have no zone.
+
+Date filters take an ISO date such as `2026-11-30` or a date-time with an offset. A date on its own covers that whole day in UTC. For a local day, pass the start and end with the offset: `date_from` `2026-12-09T00:00:00+10:00`, `date_to` `2026-12-09T23:59:59+10:00`.
 
 ## Read tools
 
@@ -15,19 +17,20 @@ Find recordings. With `text` it searches titles, participants, notes, summaries 
 | Parameter | Type | Default | Notes |
 |---|---|---|---|
 | `text` | string | | Every word must appear; `"a quoted phrase"` stays together |
-| `speaker` | string | | With `text`: only lines this person spoke. Without: recordings they took part in |
+| `speaker` | string | | With `text`: only lines this person spoke. Without: recordings whose title or participants contain the name |
 | `tag` | string | | Tag name |
-| `folder` | string | | Folder name |
-| `date_from`, `date_to` | date | | Meeting date range |
+| `folder` | string | | Folder name. Listing includes its subfolders; a text search covers the named folder only and its `note` names the subfolders it skipped |
+| `date_from`, `date_to` | date or date-time | | Meeting date range, see above |
 | `scope` | `own`, `shared`, `all` | `own` | Your recordings, ones shared with you, or both |
+| `only` | `inbox`, `starred`, `archived` | | Without `text` only. A text search refuses it |
 | `limit` | 1-100 | 20 | Text searches return at most 50 per page |
 | `cursor` | string | | `next_cursor` from the previous page, with the same filters |
 
-Returns `results` (each with `recording_id`, `title`, `date`, `status`, `participants`, `duration_seconds`, `tags`, `folder`, `has_summary`, `shared_by`, `matches`), `next_cursor`, and for text searches `mode_used`.
+Returns `results` (each with `recording_id`, `title`, `date`, `status`, `participants`, `duration_seconds`, `tags`, `folder`, `has_summary`, `inbox`, `starred`, `archived`, `shared_by`, `matches`), `next_cursor`, `note`, and for text searches `mode_used`. The flags appear only when true, and only when listing: Speakr's text search doesn't return them. Archived recordings are listed unless you filter.
 
 ### `speakr_recording_get`
 
-One recording's title, date, participants, tags, folder, summary and notes. While a recording is still queued or processing, the result includes its stage and queue position. It never includes the transcript.
+One recording's title, date, participants, tags, folder, inbox, starred and archived state, summary and notes. While a recording is still queued or processing, the result includes its stage and queue position. It never includes the transcript.
 
 | Parameter | Type | Default | Notes |
 |---|---|---|---|
@@ -58,7 +61,7 @@ Ask a question across recordings. Speakr finds the relevant transcript passages 
 | `recording_ids` | integers | Only these recordings |
 | `tags`, `folders` | names | Only recordings with these tags or in these folders |
 | `speakers` | names | Only what these people said |
-| `date_from`, `date_to` | date | |
+| `date_from`, `date_to` | date or date-time | See above |
 | `scope` | `own`, `shared`, `all` | Default `own` |
 
 Returns `answer` (Markdown) and `citations` (`n`, `recording_id`, `title`, `start_seconds`). Needs the `process` scope and Inquire turned on in Speakr. It can take up to two minutes. The answer is model output drawn from your transcripts, so check a citation with `speakr_transcript_get` before relying on it.

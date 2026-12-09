@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Recording timestamps from the read tools are UTC and end in `Z`. Speakr returned some without a zone, so an agent read a Brisbane morning meeting as the evening before.
+- Date filters take a date-time with an offset. Their descriptions say a bare date is a UTC day and how to ask for a local one.
+- Listing by folder includes its subfolders. A text search in a folder notes the subfolders it did not search.
+- `speakr_recordings_search` takes `only` (`inbox`, `starred` or `archived`) when listing. List results and `speakr_recording_get` show the three flags.
+- The `speaker` filter without text is described as what it does: a match on title or participants.
+
 ## 0.1.0 - 2026-12-05
 
 - Read tools: `speakr_recordings_search`, `speakr_recording_get`, `speakr_transcript_get`, `speakr_inquire`, `speakr_speakers_list`, `speakr_tags_list`, `speakr_folders_list`.

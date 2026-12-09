@@ -40,9 +40,13 @@ async def test_list_and_read(live: Client[Any]) -> None:
     results = res.structured_content.get("results", [])
     if not results:
         pytest.skip("No recordings on this instance")
+    assert all(r["date"].endswith("Z") for r in results if r.get("date")), results
     rid = results[0]["recording_id"]
     detail = await live.call_tool("speakr_recording_get", {"recording_id": rid, "response_format": "detailed"})
     assert not detail.is_error, detail.content
+    for field in ("date", "created_at", "completed_at", "updated_at"):
+        value = detail.structured_content.get(field)
+        assert value is None or value.endswith("Z"), (field, value)
     transcript = await live.call_tool("speakr_transcript_get", {"recording_id": rid, "max_segments": 5})
     assert not transcript.is_error, transcript.content
 

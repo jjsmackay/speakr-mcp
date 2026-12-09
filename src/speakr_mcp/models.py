@@ -20,7 +20,7 @@ class RecordingSummary(BaseModel):
     recording_id: int
     title: str | None = None
     date: str | None = Field(
-        default=None, description="Meeting date, or the upload time where there is none (ISO 8601)"
+        default=None, description="Meeting date, or the upload time where there is none (ISO 8601, UTC)"
     )
     status: str | None = None
     participants: str | None = None
@@ -28,6 +28,9 @@ class RecordingSummary(BaseModel):
     tags: list[str] = Field(default_factory=list)
     folder: str | None = None
     has_summary: bool | None = None
+    inbox: bool | None = None
+    starred: bool | None = None
+    archived: bool | None = Field(default=None, description="Archived for this user; nothing is deleted")
     shared_by: str | None = Field(default=None, description="Owner's name when another user shared this recording")
     matches: list[Match] = Field(default_factory=list)
 
@@ -56,7 +59,7 @@ class RecordingSpeaker(BaseModel):
 
 class Event(BaseModel):
     title: str | None = None
-    start: str | None = None
+    start: str | None = Field(default=None, description="As in the calendar invite; may have no zone")
     end: str | None = None
     location: str | None = None
     description: str | None = None
@@ -66,12 +69,17 @@ class RecordingDetail(BaseModel):
     recording_id: int
     title: str | None = None
     status: str | None = None
-    date: str | None = None
-    created_at: str | None = None
+    date: str | None = Field(
+        default=None, description="Meeting date, or the upload time where there is none (ISO 8601, UTC)"
+    )
+    created_at: str | None = Field(default=None, description="Upload time, UTC")
     participants: str | None = None
     duration_seconds: float | None = None
     tags: list[str] = Field(default_factory=list)
     folder: str | None = None
+    inbox: bool | None = None
+    starred: bool | None = None
+    archived: bool | None = Field(default=None, description="Archived for this user; nothing is deleted")
     summary: str | None = None
     notes: str | None = None
     error_message: str | None = None
