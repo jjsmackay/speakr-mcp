@@ -21,4 +21,4 @@
 ## 4. Checks
 
 - [x] 4.1 `uv run pytest`, `uv run ruff check . && uv run ruff format --check . && uv run mypy`, `openspec validate --all --strict` all pass
-- [ ] 4.2 `uv run pytest -m live` against a non-production Speakr: a recording's date ends in `Z` and matches the time shown in Speakr's UI for its timezone
+- [x] 4.2 `uv run pytest -m live` against a non-production Speakr: a recording's date ends in `Z` and matches the time shown in Speakr's UI for its timezone
