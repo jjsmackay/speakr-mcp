@@ -24,4 +24,4 @@ Out of scope: a timezone setting, changing whether archived recordings are liste
 - Code: `output.py` (one UTC date helper), `tools_read.py`, `models.py` (flag fields, date field descriptions).
 - Tests: unit tests per scenario; the tool budget rises by the measured amount, if at all.
 - Docs: `docs/tools.md`, `CHANGELOG.md`.
-- Upstream: an issue on Speakr for `meeting_date` without a zone on `/recordings`, and for an `include_children` option on `/search`.
+- Upstream: a request that Speakr's API reference say its timestamps are UTC, and an `include_children` option on `/search`.

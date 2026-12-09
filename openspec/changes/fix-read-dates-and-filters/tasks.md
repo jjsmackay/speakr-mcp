@@ -16,7 +16,7 @@
 
 - [x] 3.1 Update `docs/tools.md` and `CHANGELOG.md`
 - [x] 3.2 Measure the tool list; raise `tool_budget.json` only if over, with the figure in the commit
-- [x] 3.3 Draft the two upstream Speakr issues (`meeting_date` without a zone on `/recordings`; `include_children` on `/search`) for Jono to file
+- [x] 3.3 Upstream Speakr issues (dates without a zone; `include_children` on `/search`) handed to the speakr session; see `upstream-issues.md`
 
 ## 4. Checks
 
