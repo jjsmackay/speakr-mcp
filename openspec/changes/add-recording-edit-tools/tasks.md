@@ -20,7 +20,7 @@ Start after `fix-read-dates-and-filters` is merged.
 
 - [ ] 4.1 Update `docs/tools.md`, the writing section of `docs/design.md`, `README.md` (tool list, `share` for group folders and tags) and `CHANGELOG.md`
 - [ ] 4.2 Measure the tool list with write tools on and set `tool_budget.json` `max_tokens` to the figure plus about 10%, updating `measured_tokens` and `measured_on`
-- [ ] 4.3 Draft an upstream Speakr issue: `regenerate_summary` on speaker assign queues a summary under the `write` scope alone
+- [x] 4.3 Upstream Speakr issue: `regenerate_summary` on speaker assign queues a summary under the `write` scope alone. Handed to the speakr session on 2026-12-09
 
 ## 5. Checks
 
