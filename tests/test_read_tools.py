@@ -105,8 +105,28 @@ async def test_list_route_without_text(api: respx.MockRouter, mcp_client: Client
     assert "next_cursor" not in data
     params = route.calls.last.request.url.params
     assert params["folder_id"] == "6"
+    assert params["include_children"] == "true"
     assert params["q"] == "Sam"  # speaker-only searches participants
     assert params["date_field"] == "meeting_date"
+
+
+async def test_list_folder_includes_subfolders(api: respx.MockRouter, mcp_client: Client[Any]) -> None:
+    route = api.get("/recordings").respond(json={"recordings": [], "pagination": {}})
+    await mcp_client.call_tool("speakr_recordings_search", {"folder": "Client Calls"})
+    params = route.calls.last.request.url.params
+    assert params["folder_id"] == "5"
+    assert params["include_children"] == "true"
+
+
+async def test_text_search_notes_subfolders_not_searched(api: respx.MockRouter, mcp_client: Client[Any]) -> None:
+    route = api.get("/search").respond(json={"results": [], "has_more": False})
+    data = sc(await mcp_client.call_tool("speakr_recordings_search", {"text": "haul road", "folder": "Client Calls"}))
+    assert "include_children" not in route.calls.last.request.url.params
+    assert route.calls.last.request.url.params["folder_id"] == "5"
+    assert "not searched: Site Visits" in data["note"]
+
+    data = sc(await mcp_client.call_tool("speakr_recordings_search", {"text": "haul road", "folder": "Site Visits"}))
+    assert "note" not in data  # no subfolders, nothing to say
 
 
 async def test_unknown_tag_lists_close_names(api: respx.MockRouter, mcp_client: Client[Any]) -> None:
@@ -126,6 +146,28 @@ async def test_cursor_from_other_route_refused(api: respx.MockRouter, mcp_client
 async def test_garbage_cursor_refused(api: respx.MockRouter, mcp_client: Client[Any]) -> None:
     res = await mcp_client.call_tool("speakr_recordings_search", {"cursor": "!!!"}, raise_on_error=False)
     assert res.is_error
+
+
+async def test_list_dates_marked_utc(api: respx.MockRouter, mcp_client: Client[Any]) -> None:
+    api.get("/recordings").respond(
+        json={
+            "recordings": [
+                {"id": 1, "meeting_date": "2026-12-08T22:00:00"},
+                {"id": 2, "meeting_date": None, "created_at": "2026-12-09T08:00:00+10:00"},
+            ],
+            "pagination": {"has_next": False},
+        }
+    )
+    data = sc(await mcp_client.call_tool("speakr_recordings_search", {}))
+    assert [r["date"] for r in data["results"]] == ["2026-12-08T22:00:00Z", "2026-12-08T22:00:00Z"]
+
+
+async def test_search_dates_marked_utc(api: respx.MockRouter, mcp_client: Client[Any]) -> None:
+    api.get("/search").respond(
+        json={"results": [{"recording_id": 1, "meeting_date": "2026-12-08T22:00:00", "text": "x"}], "has_more": False}
+    )
+    data = sc(await mcp_client.call_tool("speakr_recordings_search", {"text": "haul road"}))
+    assert data["results"][0]["date"] == "2026-12-08T22:00:00Z"
 
 
 # -- recording ------------------------------------------------------------------------
@@ -179,6 +221,24 @@ async def test_recording_detailed(api: respx.MockRouter, mcp_client: Client[Any]
     assert data["speakers"] == [{"label": "SPEAKER_00", "name": "Alice", "segment_count": 4}]
     assert data["events"] == [{"title": "Follow-up", "start": "2026-12-08T00:00:00Z"}]
     assert data["original_filename"] == "a.mp3"
+
+
+async def test_recording_timestamps_marked_utc(api: respx.MockRouter, mcp_client: Client[Any]) -> None:
+    api.get("/recordings/9").respond(
+        json={
+            **RECORDING,
+            "meeting_date": "2026-12-08T22:00:00",
+            "created_at": "2026-12-08T23:00:00",
+            "completed_at": "2026-12-08T23:05:00",
+            "updated_at": "2026-12-08T23:06:00Z",
+        }
+    )
+    api.get("/recordings/9/speakers").respond(json={"speakers": []})
+    data = sc(await mcp_client.call_tool("speakr_recording_get", {"recording_id": 9, "response_format": "detailed"}))
+    assert data["date"] == "2026-12-08T22:00:00Z"
+    assert data["created_at"] == "2026-12-08T23:00:00Z"
+    assert data["completed_at"] == "2026-12-08T23:05:00Z"
+    assert data["updated_at"] == "2026-12-08T23:06:00Z"
 
 
 async def test_recording_in_progress_shows_queue(api: respx.MockRouter, mcp_client: Client[Any]) -> None:
@@ -358,3 +418,53 @@ async def test_folders_off(api: respx.MockRouter, mcp_client: Client[Any]) -> No
     res = await mcp_client.call_tool("speakr_recordings_search", {"folder": "x"}, raise_on_error=False)
     assert res.is_error
     assert "no folders" in res.content[0].text
+
+
+async def test_speaker_last_used_marked_utc(api: respx.MockRouter, mcp_client: Client[Any]) -> None:
+    api.get("/speakers").respond(json={"speakers": [{"id": 1, "name": "Dana", "last_used": "2026-12-08T22:00:00"}]})
+    data = sc(await mcp_client.call_tool("speakr_speakers_list", {}))
+    assert data["speakers"][0]["last_used"] == "2026-12-08T22:00:00Z"
+
+
+async def test_date_filters_with_offset_pass_unchanged(api: respx.MockRouter, mcp_client: Client[Any]) -> None:
+    start, end = "2026-12-09T00:00:00+10:00", "2026-12-09T23:59:59+10:00"
+    listed = api.get("/recordings").respond(json={"recordings": [], "pagination": {}})
+    await mcp_client.call_tool("speakr_recordings_search", {"date_from": start, "date_to": end})
+    params = listed.calls.last.request.url.params
+    assert (params["date_from"], params["date_to"]) == (start, end)
+
+    searched = api.get("/search").respond(json={"results": [], "has_more": False})
+    await mcp_client.call_tool("speakr_recordings_search", {"text": "haul road", "date_from": start, "date_to": end})
+    params = searched.calls.last.request.url.params
+    assert (params["date_from"], params["date_to"]) == (start, end)
+
+
+async def test_only_filters_list(api: respx.MockRouter, mcp_client: Client[Any]) -> None:
+    route = api.get("/recordings").respond(
+        json={"recordings": [{"id": 1, "is_inbox": True, "is_highlighted": False, "is_archived": False}]}
+    )
+    for value in ("inbox", "starred", "archived"):
+        await mcp_client.call_tool("speakr_recordings_search", {"only": value})
+        params = route.calls.last.request.url.params
+        assert params[value] == "true"
+        assert not ({"inbox", "starred", "archived"} - {value}) & set(params.keys())
+    data = sc(await mcp_client.call_tool("speakr_recordings_search", {"only": "inbox"}))
+    assert data["results"] == [{"recording_id": 1, "inbox": True}]  # false flags dropped
+
+
+async def test_only_refused_with_text(api: respx.MockRouter, mcp_client: Client[Any]) -> None:
+    before = api.calls.call_count
+    res = await mcp_client.call_tool(
+        "speakr_recordings_search", {"text": "haul road", "only": "archived", "tag": "Client"}, raise_on_error=False
+    )
+    assert res.is_error
+    assert "can't filter by inbox, starred or archived" in res.content[0].text
+    assert api.calls.call_count == before  # refused without calling Speakr
+
+
+async def test_recording_flags(api: respx.MockRouter, mcp_client: Client[Any]) -> None:
+    api.get("/recordings/9").respond(json={**RECORDING, "is_inbox": False, "is_highlighted": True, "is_archived": True})
+    data = sc(await mcp_client.call_tool("speakr_recording_get", {"recording_id": 9}))
+    assert data["archived"] is True
+    assert data["starred"] is True
+    assert "inbox" not in data

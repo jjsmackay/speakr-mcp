@@ -30,7 +30,7 @@ from speakr_mcp.models import (
     TagList,
     Transcript,
 )
-from speakr_mcp.output import ResponseFormat, clip, decode_cursor, encode_cursor, result, schema
+from speakr_mcp.output import ResponseFormat, clip, decode_cursor, encode_cursor, result, schema, utc
 
 READ = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False)
 # Inquire changes nothing, but the model's answer differs between calls.
@@ -57,8 +57,18 @@ LIST_PAGE = 100
 FINISHED = {"COMPLETED", "FAILED"}
 
 Scope = Literal["own", "shared", "all"]
-DateStr = Annotated[
-    str | None, Field(description="ISO date, for example 2026-11-30. A date alone includes that whole day")
+Only = Literal["inbox", "starred", "archived"]
+DateFrom = Annotated[
+    str | None,
+    Field(
+        description="ISO date or date-time. A bare date is a UTC day; for a local day pass the start with its offset, for example 2026-12-09T00:00:00+10:00"
+    ),
+]
+DateTo = Annotated[
+    str | None,
+    Field(
+        description="ISO date or date-time. A bare date includes that whole UTC day; for a local day pass its end with the offset, for example 2026-12-09T23:59:59+10:00"
+    ),
 ]
 
 
@@ -75,11 +85,29 @@ def _folder_name(rec: dict[str, Any]) -> str | None:
     return str(folder.get("name")) if isinstance(folder, dict) and folder.get("name") else None
 
 
+def _flag(value: Any) -> bool | None:
+    """True, or None so the field drops out of the result."""
+    return True if value else None
+
+
 def _owner(rec: dict[str, Any]) -> str | None:
     if not rec.get("is_shared"):
         return None
     owner = rec.get("owner") or {}
     return owner.get("name") or owner.get("username") or "another user"
+
+
+def _subfolders(folders: list[dict[str, Any]], folder_id: int) -> list[str]:
+    """Names of every folder below folder_id, nearest first."""
+    names: list[str] = []
+    parents: set[Any] = {folder_id}
+    seen: set[Any] = {folder_id}
+    while parents:
+        children = [f for f in folders if f.get("parent_id") in parents and f.get("id") not in seen]
+        parents = {f.get("id") for f in children}
+        seen |= parents
+        names += [str(f.get("name")) for f in children]
+    return names
 
 
 def _page_slice(items: list[Any], cursor: str | None, route: str) -> tuple[list[Any], str | None]:
@@ -104,14 +132,17 @@ def register_read_tools(mcp: FastMCP, client: SpeakrClient) -> None:
         speaker: Annotated[
             str | None,
             Field(
-                description="Person's name. With text: only transcript lines this person spoke. Without text: recordings they took part in."
+                description="Person's name. With text: only transcript lines this person spoke. Without text: recordings whose title or participants contain the name."
             ),
         ] = None,
         tag: Annotated[str | None, Field(description="Tag name, as speakr_tags_list shows it")] = None,
         folder: Annotated[str | None, Field(description="Folder name, as speakr_folders_list shows it")] = None,
-        date_from: DateStr = None,
-        date_to: DateStr = None,
+        date_from: DateFrom = None,
+        date_to: DateTo = None,
         scope: Annotated[Scope, Field(description="own recordings, recordings shared with me, or all")] = "own",
+        only: Annotated[
+            Only | None, Field(description="Without text only: just inbox, starred or archived recordings")
+        ] = None,
         limit: Annotated[
             int, Field(ge=1, le=100, description="Results per page. Text searches return at most 50 matches per page.")
         ] = 20,
@@ -121,9 +152,13 @@ def register_read_tools(mcp: FastMCP, client: SpeakrClient) -> None:
 
         With `text`, each result is a recording with up to three snippets showing where the words occur,
         including the speaker and start time of transcript lines. Without `text`, results are recordings,
-        newest meeting first. Use the recording_id with speakr_recording_get for the summary and notes,
+        newest meeting first, and `speaker` matches the title or participants. Use the recording_id with speakr_recording_get for the summary and notes,
         or speakr_transcript_get for what was said. To ask a question across recordings, use speakr_inquire.
         """
+        if text and only:
+            raise ToolError(
+                "Text search can't filter by inbox, starred or archived. Drop `only`, or drop `text` to list."
+            )
         tag_ids = await client.resolve_tags([tag]) if tag else []
         folder_ids = await client.resolve_folders([folder]) if folder else []
         common: dict[str, Any] = {
@@ -146,7 +181,7 @@ def register_read_tools(mcp: FastMCP, client: SpeakrClient) -> None:
                 rec = grouped.get(rid)
                 if rec is None:
                     rec = grouped[rid] = RecordingSummary(
-                        recording_id=rid, title=hit.get("title"), date=hit.get("meeting_date")
+                        recording_id=rid, title=hit.get("title"), date=utc(hit.get("meeting_date"))
                     )
                 if len(rec.matches) < MAX_MATCHES_PER_RECORDING:
                     rec.matches.append(
@@ -157,13 +192,18 @@ def register_read_tools(mcp: FastMCP, client: SpeakrClient) -> None:
                             text=hit.get("text"),
                         )
                     )
+            notes: list[str] = []
+            if data.get("degraded_reason"):
+                notes.append(f"Semantic search unavailable ({data['degraded_reason']}); keyword search used.")
+            if folder_ids:
+                skipped = _subfolders(await client.folders(), folder_ids[0])
+                if skipped:
+                    notes.append("Text search covers the named folder only; not searched: " + ", ".join(skipped) + ".")
             out = SearchResult(
                 results=list(grouped.values()),
                 next_cursor=encode_cursor("search", page + 1) if data.get("has_more") else None,
                 mode_used=data.get("mode_used"),
-                note=f"Semantic search unavailable ({data['degraded_reason']}); keyword search used."
-                if data.get("degraded_reason")
-                else None,
+                note=" ".join(notes) or None,
             )
             summary = f"{len(out.results)} recording(s) match {text!r}" + (" (more pages)" if out.next_cursor else "")
             return result(out, summary)
@@ -173,6 +213,8 @@ def register_read_tools(mcp: FastMCP, client: SpeakrClient) -> None:
             {
                 **common,
                 "q": speaker,
+                "include_children": True if folder_ids else None,
+                **({only: True} if only else {}),  # Speakr takes inbox=, starred=, archived=
                 "page": page,
                 "per_page": limit,
                 "sort_by": "meeting_date",
@@ -183,13 +225,16 @@ def register_read_tools(mcp: FastMCP, client: SpeakrClient) -> None:
             RecordingSummary(
                 recording_id=int(r["id"]),
                 title=r.get("title"),
-                date=r.get("meeting_date") or r.get("created_at"),
+                date=utc(r.get("meeting_date") or r.get("created_at")),
                 status=r.get("status"),
                 participants=r.get("participants"),
                 duration_seconds=_round(r.get("audio_duration")),
                 tags=_tag_names(r),
                 folder=_folder_name(r),
                 has_summary=r.get("has_summary"),
+                inbox=_flag(r.get("is_inbox")),
+                starred=_flag(r.get("is_highlighted")),
+                archived=_flag(r.get("is_archived")),
                 shared_by=_owner(r),
             )
             for r in data.get("recordings") or []
@@ -223,11 +268,14 @@ def register_read_tools(mcp: FastMCP, client: SpeakrClient) -> None:
             recording_id=int(rec.get("id", recording_id)),
             title=rec.get("title"),
             status=status,
-            date=rec.get("meeting_date") or rec.get("created_at"),
+            date=utc(rec.get("meeting_date") or rec.get("created_at")),
             participants=rec.get("participants"),
             duration_seconds=_round(rec.get("audio_duration")),
             tags=_tag_names(rec),
             folder=_folder_name(rec),
+            inbox=_flag(rec.get("is_inbox")),
+            starred=_flag(rec.get("is_highlighted")),
+            archived=_flag(rec.get("is_archived")),
             summary=clip(rec.get("summary"), MAX_SUMMARY_CHARS),
             notes=clip(rec.get("notes"), MAX_SUMMARY_CHARS),
             error_message=rec.get("error_message"),
@@ -258,12 +306,12 @@ def register_read_tools(mcp: FastMCP, client: SpeakrClient) -> None:
                 )
                 for e in rec.get("events") or []
             ]
-            detail.created_at = rec.get("created_at")
+            detail.created_at = utc(rec.get("created_at"))
             detail.original_filename = rec.get("original_filename")
             detail.file_size_bytes = rec.get("file_size")
             detail.audio_available = rec.get("audio_available")
-            detail.completed_at = rec.get("completed_at")
-            detail.updated_at = rec.get("updated_at")
+            detail.completed_at = utc(rec.get("completed_at"))
+            detail.updated_at = utc(rec.get("updated_at"))
         return result(detail, f"{detail.title or 'Untitled'} ({status or 'unknown status'})")
 
     @mcp.tool(annotations=READ, output_schema=schema(Transcript))
@@ -338,8 +386,8 @@ def register_read_tools(mcp: FastMCP, client: SpeakrClient) -> None:
         tags: Annotated[list[str] | None, Field(description="Only recordings with these tag names")] = None,
         folders: Annotated[list[str] | None, Field(description="Only recordings in these folders")] = None,
         speakers: Annotated[list[str] | None, Field(description="Only what these people said")] = None,
-        date_from: DateStr = None,
-        date_to: DateStr = None,
+        date_from: DateFrom = None,
+        date_to: DateTo = None,
         scope: Annotated[Scope, Field(description="own recordings, recordings shared with me, or all")] = "own",
     ) -> ToolResult:
         """Ask a question across many Speakr recordings and get an answer with citations.
@@ -419,7 +467,7 @@ def register_read_tools(mcp: FastMCP, client: SpeakrClient) -> None:
                 Speaker(
                     name=str(s.get("name")),
                     use_count=s.get("use_count"),
-                    last_used=s.get("last_used"),
+                    last_used=utc(s.get("last_used")),
                     has_voice_profile=s.get("has_voice_profile") if detailed else None,
                     email=s.get("email") if detailed else None,
                     aliases=(s.get("aliases") or []) if detailed else [],

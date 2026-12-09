@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from fastmcp.exceptions import ToolError
@@ -59,3 +60,20 @@ def clip(text: str | None, limit: int) -> str | None:
     if text is None or len(text) <= limit:
         return text
     return text[: limit - 1].rstrip() + "…"
+
+
+def utc(value: Any) -> str | None:
+    """A Speakr timestamp in UTC, ending in Z.
+
+    Speakr stores naive UTC, so a value without a zone gains Z and a value with an offset is
+    converted. Empty stays empty; anything that isn't a timestamp passes through unchanged.
+    """
+    if value is None or value == "":
+        return None
+    text = str(value)
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return text
+    parsed = parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+    return parsed.isoformat().replace("+00:00", "Z")
