@@ -251,8 +251,9 @@ def register_write_tools(mcp: FastMCP, client: SpeakrClient) -> None:
         """Name the people speaking in one Speakr recording, or correct a name already given.
 
         Speakers left out of names stay as they are. Naming someone also trains Speakr's voice matching,
-        which later recordings are matched against, so name only people you are sure of. This does not
-        rewrite the summary: use speakr_recording_process with action summarize for that.
+        which later recordings are matched against, so name only people you are sure of. Correcting a name
+        fixes this recording only; the old name stays as a saved speaker in Speakr. This does not rewrite
+        the summary: use speakr_recording_process with action summarize for that.
         """
         blank = [k for k, name in names.items() if not name.strip()]
         if blank:

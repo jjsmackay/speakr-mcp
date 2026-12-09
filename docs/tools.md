@@ -114,7 +114,7 @@ Name the people speaking in one recording, or correct a name already given.
 
 Speakers not in `names` stay as they are. A key that matches no speaker on the recording refuses the whole call, and the error lists each speaker's label and current name. Returns the recording's `participants` after the change and `assigned`, each key and the name it now has.
 
-Naming someone trains Speakr's voice matching, which later recordings are matched against, so name only people you are sure of. The tool never rewrites the summary: use `speakr_recording_process` with `summarize` for that. While a recording is being transcribed, Speakr refuses and the tool says to wait.
+Naming someone trains Speakr's voice matching, which later recordings are matched against, so name only people you are sure of. Correcting a name fixes that recording only: the old name stays as a saved speaker, which you can rename or delete in Speakr. The tool never rewrites the summary: use `speakr_recording_process` with `summarize` for that. While a recording is being transcribed, Speakr refuses and the tool says to wait.
 
 ### `speakr_recording_process`
 

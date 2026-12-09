@@ -25,4 +25,4 @@ Start after `fix-read-dates-and-filters` is merged.
 ## 5. Checks
 
 - [x] 5.1 `uv run pytest`, `uv run ruff check . && uv run ruff format --check . && uv run mypy`, `openspec validate --all --strict` all pass
-- [ ] 5.2 Against a non-production Speakr with write tools on: file, date and archive a recording; tag it with a new tag through `create_missing_tags`; name a speaker, then rename the same label; confirm each step in the Speakr UI
+- [x] 5.2 Against a non-production Speakr with write tools on: file, date and archive a recording; tag it with a new tag through `create_missing_tags`; name a speaker, then rename the same label; confirm each step in the Speakr UI
