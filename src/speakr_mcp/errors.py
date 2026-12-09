@@ -8,6 +8,18 @@ from fastmcp.exceptions import ToolError
 
 MAX_DETAIL = 300
 
+# 400 codes with a fix the agent can apply, rather than Speakr's own wording.
+BAD_REQUEST_FIXES = {
+    "invalid_meeting_date": (
+        "Speakr rejected the meeting date. Pass a date such as 2026-12-09, a date-time with an offset "
+        'such as 2026-12-09T08:00:00+10:00, or "" to clear it.'
+    ),
+    "transcript_not_ready_for_edit": (
+        "The recording is still being transcribed, so its speakers can't be named yet. "
+        "Wait until speakr_recording_get shows it finished, then try again."
+    ),
+}
+
 REPLACE_CREDENTIAL_HINT = (
     "Create a new token in Speakr under Account settings > API tokens and set SPEAKR_API_TOKEN, "
     "then restart the server."
@@ -73,6 +85,8 @@ def speakr_error(
     if status == 429:
         wait = retry_after or "a few"
         return ToolError(f"Speakr rate limit reached ({code or 'rate_limited'}). Retry after {wait} seconds.")
+    if status == 400 and code in BAD_REQUEST_FIXES:
+        return ToolError(BAD_REQUEST_FIXES[code])
     if status == 400:
         return ToolError(f"Speakr rejected a parameter ({code or 'bad_request'}): {detail}")
     if status == 409:

@@ -8,7 +8,7 @@ Speakr has a REST API (`/api/v1`) with per-user tokens. Each token carries scope
 
 ## Tools
 
-**Task-shaped, few.** Seven read tools and two write tools. One search tool covers words, speakers, tags, folders and dates. It calls Speakr's `/search` when there is text and `/recordings` when there isn't, so the agent doesn't have to choose an endpoint. Each new tool costs every conversation its share of the context window. `tool_budget.json` caps the size of the whole tool list, and a test fails when it grows past the cap.
+**Task-shaped, few.** Seven read tools and three write tools. One search tool covers words, speakers, tags, folders and dates. It calls Speakr's `/search` when there is text and `/recordings` when there isn't, so the agent doesn't have to choose an endpoint. Each new tool costs every conversation its share of the context window. `tool_budget.json` caps the size of the whole tool list, and a test fails when it grows past the cap.
 
 **Names in, names out.** People and agents talk about "the Board tag". Tag 14 means nothing to them. Tools take tag, folder and speaker names and look up the ids, with tags and folders cached for 60 seconds. An unknown name fails with the closest matches. Results carry names too: tag names, not tag ids.
 
@@ -38,7 +38,10 @@ Error text never contains a token or a Speakr stack trace. The server masks unex
 
 The write tools exist only when `SPEAKR_WRITE_TOOLS_ENABLED=true`. An agent connected to a default install cannot change anything. When they are on:
 
-- `speakr_recording_update` sends only the fields passed. It adds and removes tags one at a time, so it leaves every other tag alone. It checks every tag name before changing anything, and refuses a call that would change nothing.
+- `speakr_recording_update` sends only the fields passed. Text fields, meeting date, folder and the inbox, starred and archived flags go in one request, so a call that files, dates and archives a recording succeeds or fails as a whole. It adds and removes tags one at a time, so it leaves every other tag alone. It checks every tag and folder name, and the meeting date's form, before changing anything, and refuses a call that would change nothing.
+- A meeting date-time without a zone is refused. Speakr would read it as UTC, which puts a Brisbane meeting ten hours out.
+- `create_missing_tags` creates unknown tag names as personal tags, only when asked, so a typo still fails by default with the closest names. There are no tools to manage tags, folders or speakers as library items: those are set once in Speakr's UI, and each tool would cost every conversation its definition.
+- `speakr_speakers_assign` reads the recording's speakers first. Speakr matches each key against the speaker value in the transcript, the label until someone is named and the name after, and ignores a key that matches nothing. The tool accepts either, sends the current value, and refuses an unknown key before any write. It never asks Speakr to regenerate the summary, which stays with `speakr_recording_process` under the `process` scope.
 - `speakr_recording_process` queues one job per call. It refuses arguments that belong to the other action.
 
 There are no delete, share, webhook or upload tools. A test checks that each tool appears in one of the read set and the write set, and not both. Moving a tool between them means editing those sets, which a reviewer will see.

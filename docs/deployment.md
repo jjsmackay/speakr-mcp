@@ -88,7 +88,7 @@ On Speakr:
 
 - `SSO_API_TOKENS_ENABLED=true`, so Speakr accepts the provider's access tokens as API bearers.
 - Add this server's client ID to `SSO_API_ALLOWED_CLIENTS`.
-- Set the scopes those tokens get with `SSO_API_SCOPES`, or for this client alone with `SSO_API_CLIENT_SCOPES`. `read` is enough for the read tools. Add `process` for `speakr_inquire`, and `write` for the write tools.
+- Set the scopes those tokens get with `SSO_API_SCOPES`, or for this client alone with `SSO_API_CLIENT_SCOPES`. `read` is enough for the read tools. Add `process` for `speakr_inquire`, and `write` for the write tools, with `share` to file recordings in group folders or add group tags.
 - Never add this server's client to `SSO_API_EXCHANGE_CLIENTS`. The server doesn't need it, and it would let a token be traded for a stored Speakr token.
 
 Each person signs in to Speakr in a browser with SSO once, so Speakr links their account to their provider identity. Until they do, their tool calls fail with a message telling them to.

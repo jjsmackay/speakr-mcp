@@ -7,6 +7,8 @@
 - Listing by folder includes its subfolders. A text search in a folder notes the subfolders it did not search.
 - `speakr_recordings_search` takes `only` (`inbox`, `starred` or `archived`) when listing. List results and `speakr_recording_get` show the three flags.
 - The `speaker` filter without text is described as what it does: a match on title or participants.
+- `speakr_recording_update` sets the meeting date, the folder, and the inbox, starred and archived flags, in the same request as the other fields. A meeting date-time without an offset is refused. `create_missing_tags` creates unknown `add_tags` names as personal tags and lists them in `created_tags`.
+- New write tool `speakr_speakers_assign`: names the speakers in one recording, by diarisation label or current name. It never queues a summary.
 
 ## 0.1.0 - 2026-12-05
 
