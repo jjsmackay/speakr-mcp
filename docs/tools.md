@@ -86,16 +86,35 @@ Registered only with `SPEAKR_WRITE_TOOLS_ENABLED=true`.
 
 ### `speakr_recording_update`
 
-Change a recording's fields, or add and remove tags. The tool sends only the fields you pass. It checks every tag name before changing anything, so an unknown name changes nothing. It refuses a call that would change nothing.
+Change a recording's fields, file it, set its date or flags, or add and remove tags. The tool sends only the fields you pass, all in one request. It checks every tag and folder name and the date's form before changing anything, so a bad one changes nothing. It refuses a call that would change nothing.
 
 | Parameter | Type | Notes |
 |---|---|---|
 | `recording_id` | integer | Required |
 | `title`, `participants` | string | |
 | `notes`, `summary` | string | Replace the whole field. An empty string clears it |
+| `meeting_date` | date or date-time | `2026-12-09`, or a date-time with `Z` or an offset such as `2026-12-09T08:00:00+10:00`. `""` clears it. A date-time without a zone is refused: Speakr would read it as UTC |
+| `folder` | name | Moves the recording into this folder. `""` takes it out of its folder |
+| `inbox`, `starred`, `archived` | boolean | `inbox: false` marks it read. Archiving deletes nothing |
 | `add_tags`, `remove_tags` | names | Other tags are left alone |
+| `create_missing_tags` | boolean | Default `false`. When `true`, `add_tags` names no tag has are created as your own tags first. A name more than one tag has is still refused |
 
-Returns the title, the tags now on the recording, and `changed`, the list of fields and tags this call changed.
+Returns the title, the tags now on the recording, `changed` (the fields and tags this call changed) and `created_tags`.
+
+Moving a recording into a group folder, like adding a group tag, can share it with the group, and then the token also needs the `share` scope. On a recording shared with you, `inbox`, `starred` and `archived` change only your view; the other fields need edit access.
+
+### `speakr_speakers_assign`
+
+Name the people speaking in one recording, or correct a name already given.
+
+| Parameter | Type | Notes |
+|---|---|---|
+| `recording_id` | integer | Required |
+| `names` | object | Key to name, for example `{"SPEAKER_00": "Avery Quinn"}`. A key is a diarisation label or a name the recording already shows, as `speakr_recording_get` with `detailed` lists them |
+
+Speakers not in `names` stay as they are. A key that matches no speaker on the recording refuses the whole call, and the error lists each speaker's label and current name. Returns the recording's `participants` after the change and `assigned`, each key and the name it now has.
+
+Naming someone trains Speakr's voice matching, which later recordings are matched against, so name only people you are sure of. Correcting a name fixes that recording only: the old name stays as a saved speaker, which you can rename or delete in Speakr. The tool never rewrites the summary: use `speakr_recording_process` with `summarize` for that. While a recording is being transcribed, Speakr refuses and the tool says to wait.
 
 ### `speakr_recording_process`
 

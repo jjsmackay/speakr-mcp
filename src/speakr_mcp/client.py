@@ -254,6 +254,10 @@ class SpeakrClient:
         self._names[cache_key] = (now, items)
         return items
 
+    def forget(self, kind: str) -> None:
+        """Drop this person's cached tags or folders, so a name just created resolves at once."""
+        self._names.pop((self._caller().person, kind), None)
+
     async def inquire(self, body: JSON) -> JSON:
         result: JSON = await self.request(
             "POST", "/inquire", scope="process", json=body, request_timeout=INQUIRE_TIMEOUT_SECONDS
@@ -290,6 +294,22 @@ class SpeakrClient:
             not_found=RECORDING_NOT_FOUND.format(id=recording_id),
         )
 
+    async def create_tag(self, name: str) -> JSON:
+        """A personal tag. Speakr refuses a duplicate personal tag name."""
+        result: JSON = await self.request("POST", "/tags", scope="write", json={"name": name})
+        return result
+
+    async def assign_speakers(self, recording_id: int, speaker_map: dict[str, str]) -> JSON:
+        """Name speakers by their current value in the transcript. Never queues a summary."""
+        result: JSON = await self.request(
+            "PUT",
+            f"/recordings/{recording_id}/speakers/assign",
+            scope="write",
+            json={"speaker_map": speaker_map, "regenerate_summary": False},
+            not_found=RECORDING_NOT_FOUND.format(id=recording_id),
+        )
+        return result
+
     async def process(self, recording_id: int, action: str, body: JSON) -> JSON:
         result: JSON = await self.request(
             "POST",
@@ -308,10 +328,18 @@ class SpeakrClient:
     async def resolve_folders(self, names: list[str]) -> list[int]:
         folders = await self.folders()
         if names and not folders:
-            raise ToolError(
-                "Speakr has no folders (or folders are turned off on this instance). Drop the folder filter."
-            )
+            raise ToolError("Speakr has no folders (or folders are turned off on this instance). Leave the folder out.")
         return await self._resolve("folder", names, folders)
+
+    async def missing_tags(self, names: list[str]) -> list[str]:
+        """The names no tag has, once each, in the order given."""
+        known = {str(t.get("name", "")).casefold() for t in await self.tags()}
+        missing: dict[str, str] = {}
+        for name in names:
+            key = name.strip().casefold()
+            if key not in known:
+                missing.setdefault(key, name.strip())
+        return list(missing.values())
 
     async def _resolve(self, kind: str, names: list[str], items: list[JSON]) -> list[int]:
         by_name: dict[str, list[int]] = {}

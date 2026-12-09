@@ -17,10 +17,10 @@ It talks to Speakr's `/api/v1` REST API with a Speakr API token or, in HTTP sign
 
 ## Why this server
 
-- **Task-shaped tools.** One search tool covers words, speakers, tags, folders and dates. The nine tools take about 5,000 tokens of definitions.
+- **Task-shaped tools.** One search tool covers words, speakers, tags, folders and dates. The ten tools take about 6,200 tokens of definitions.
 - **Look things up by name.** You pass tags, folders and speakers as names, and the server finds the ids. An unknown name returns the closest matches.
 - **Small results.** Each call returns structured data with a one-line summary. The server drops empty fields and pages long transcripts by time, so an agent can jump to the moment a search found.
-- **Read-only by default.** You turn on the two write tools yourself. There are no delete, share or webhook tools.
+- **Read-only by default.** You turn on the three write tools yourself. There are no delete, share or webhook tools.
 - **Errors an agent can act on.** A missing scope, a disabled feature, a rate limit or an unknown recording each comes back with what to do next.
 - **Tokens stay secret.** The server sends them in request headers and keeps them out of logs, results and errors.
 
@@ -37,16 +37,17 @@ It talks to Speakr's `/api/v1` REST API with a Speakr API token or, in HTTP sign
 | `speakr_speakers_list` | People named in Speakr | `read` |
 | `speakr_tags_list` | Your tags | `read` |
 | `speakr_folders_list` | Your folders | `read` |
-| `speakr_recording_update` | Change title, participants, notes or summary; add or remove tags | `write` |
+| `speakr_recording_update` | Change title, participants, notes, summary, meeting date or folder; mark read, starred or archived; add or remove tags, creating missing ones on request | `write`, plus `share` for a group folder or tag |
+| `speakr_speakers_assign` | Name the people speaking in a recording | `write` |
 | `speakr_recording_process` | Queue a recording for transcription or summarising again | `process` |
 
-The server adds the last two only when `SPEAKR_WRITE_TOOLS_ENABLED=true`. `speakr_inquire` also needs Inquire turned on in Speakr. [docs/tools.md](docs/tools.md) lists every parameter and output.
+The server adds the last three only when `SPEAKR_WRITE_TOOLS_ENABLED=true`. `speakr_inquire` also needs Inquire turned on in Speakr. [docs/tools.md](docs/tools.md) lists every parameter and output.
 
 ## Quick start
 
 You need Speakr v0.11 or later, a Speakr API token, and [uv](https://docs.astral.sh/uv/).
 
-**1. Create a token.** In Speakr, open Account settings > API tokens. Choose **Read only** for the read tools. Add `process` for `speakr_inquire`, and `write` if you will turn on the write tools.
+**1. Create a token.** In Speakr, open Account settings > API tokens. Choose **Read only** for the read tools. Add `process` for `speakr_inquire`, and `write` if you will turn on the write tools, with `share` to file recordings in group folders or add group tags.
 
 **2. Add the server to your MCP client.**
 
@@ -88,7 +89,7 @@ To run one shared instance over HTTP in Docker, see [docs/deployment.md](docs/de
 |---|---|---|
 | `SPEAKR_URL` | yes | Speakr's base URL, such as `https://speakr.example.com` |
 | `SPEAKR_API_TOKEN` | stdio and `bearer` | A Speakr API token. Must not be set in `oauth` mode |
-| `SPEAKR_WRITE_TOOLS_ENABLED` | no | `true` adds the two write tools. Off by default |
+| `SPEAKR_WRITE_TOOLS_ENABLED` | no | `true` adds the three write tools. Off by default |
 | `SPEAKR_TIMEOUT_SECONDS` | no | Timeout for Speakr calls, default 30. Inquire always gets 120 |
 | `SPEAKR_MCP_AUTH` | no | HTTP auth mode: `bearer` (the default) or `oauth` |
 | `SPEAKR_MCP_HTTP_TOKEN` | HTTP `bearer` | Bearer token clients must send, at least 32 characters. Must not be set in `oauth` mode |

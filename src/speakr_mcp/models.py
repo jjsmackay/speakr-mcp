@@ -173,6 +173,7 @@ class UpdateResult(BaseModel):
     title: str | None = None
     tags: list[str] = Field(default_factory=list)
     changed: list[str] = Field(default_factory=list, description="Fields and tags this call changed")
+    created_tags: list[str] = Field(default_factory=list, description="Tags this call created")
 
 
 class ProcessResult(BaseModel):
@@ -180,3 +181,9 @@ class ProcessResult(BaseModel):
     action: str
     status: str | None = None
     message: str | None = None
+
+
+class AssignResult(BaseModel):
+    recording_id: int
+    participants: str | None = Field(default=None, description="The recording's participants after the change")
+    assigned: dict[str, str] = Field(default_factory=dict, description="Each key you passed and the name it now has")
