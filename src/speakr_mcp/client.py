@@ -25,6 +25,7 @@ NAME_CACHE_SECONDS = 60.0
 INQUIRE_TIMEOUT_SECONDS = 120.0
 
 JSON = dict[str, Any]
+SHARING_FIELDS = frozenset({"group_id", "auto_share_on_apply", "share_with_group_lead"})
 SHARED_PERSON = "-"
 
 
@@ -233,8 +234,36 @@ class SpeakrClient:
     async def folders(self, *, fresh: bool = False) -> list[JSON]:
         return await self._cached("folders", "/folders", fresh=fresh)
 
-    async def _cached(self, kind: str, path: str, *, fresh: bool) -> list[JSON]:
-        """Tags and folders, cached per person: one person's names never resolve another's."""
+    async def transcription(self) -> JSON:
+        """The active transcription connector, its capability flags, models and default model."""
+        result: JSON = await self.request(
+            "GET",
+            "/transcription",
+            scope="read",
+            not_found="This Speakr has no /api/v1/transcription route, so it is older than this tool needs. Upgrade Speakr.",
+        )
+        return result
+
+    async def me(self, *, fresh: bool = False) -> JSON:
+        """The caller's profile and group memberships, cached per person like tags and folders."""
+        profile = await self._cached(
+            "me", "/users/me", fresh=fresh, unwrap=lambda r: [r if isinstance(r, dict) else {}]
+        )
+        return profile[0]
+
+    async def count_recordings(self, tag_id: int) -> int:
+        """How many recordings carry a tag, from the total of a one-item recordings page."""
+        result = await self.request(
+            "GET", "/recordings", scope="read", params={"tag_id": tag_id, "per_page": 1, "page": 1}
+        )
+        pagination = result.get("pagination") or {} if isinstance(result, dict) else {}
+        total = pagination.get("total")
+        return int(total) if isinstance(total, int) else 0
+
+    async def _cached(
+        self, kind: str, path: str, *, fresh: bool, unwrap: Callable[[Any], list[JSON]] | None = None
+    ) -> list[JSON]:
+        """Tags, folders and the profile, cached per person: one person's names never resolve another's."""
         caller = self._caller()
         cache_key = (caller.person, kind)
         now = time.monotonic()
@@ -243,7 +272,9 @@ class SpeakrClient:
             return hit[1]
         result = await self.request("GET", path, scope="read", caller=caller)
         items: list[JSON]
-        if isinstance(result, list):
+        if unwrap is not None:
+            items = unwrap(result)
+        elif isinstance(result, list):
             items = result
         elif isinstance(result, dict):
             items = result.get(kind, [])
@@ -294,9 +325,42 @@ class SpeakrClient:
             not_found=RECORDING_NOT_FOUND.format(id=recording_id),
         )
 
-    async def create_tag(self, name: str) -> JSON:
-        """A personal tag. Speakr refuses a duplicate personal tag name."""
-        result: JSON = await self.request("POST", "/tags", scope="write", json={"name": name})
+    @staticmethod
+    def _config_scope(body: JSON | None) -> str:
+        """`share` when the body changes who a folder or tag shares with, else `write`."""
+        return "share" if SHARING_FIELDS & set(body or {}) else "write"
+
+    async def create_tag(self, name: str, body: JSON | None = None) -> JSON:
+        """A personal tag, or a group tag when `body` carries a group_id. Speakr refuses a duplicate personal name."""
+        result: JSON = await self.request(
+            "POST", "/tags", scope=self._config_scope(body), json={**(body or {}), "name": name}
+        )
+        return result
+
+    async def update_tag(self, tag_id: int, body: JSON) -> JSON:
+        result: JSON = await self.request(
+            "PUT",
+            f"/tags/{tag_id}",
+            scope=self._config_scope(body),
+            json=body,
+            not_found="Speakr has no such tag, or this user cannot edit it. Use speakr_tags_list to see the tags.",
+        )
+        return result
+
+    async def create_folder(self, name: str, body: JSON | None = None) -> JSON:
+        result: JSON = await self.request(
+            "POST", "/folders", scope=self._config_scope(body), json={**(body or {}), "name": name}
+        )
+        return result
+
+    async def update_folder(self, folder_id: int, body: JSON) -> JSON:
+        result: JSON = await self.request(
+            "PATCH",
+            f"/folders/{folder_id}",
+            scope=self._config_scope(body),
+            json=body,
+            not_found="Speakr has no such folder, or this user cannot edit it. Use speakr_folders_list to see the folders.",
+        )
         return result
 
     async def assign_speakers(self, recording_id: int, speaker_map: dict[str, str]) -> JSON:
@@ -330,6 +394,32 @@ class SpeakrClient:
         if names and not folders:
             raise ToolError("Speakr has no folders (or folders are turned off on this instance). Leave the folder out.")
         return await self._resolve("folder", names, folders)
+
+    async def resolve_admin_group(self, name: str) -> int:
+        """A group's id from its name, for a group the caller administers.
+
+        Speakr would refuse a non-admin with a vaguer 403, so refuse here, before any write,
+        and list the groups the caller does administer.
+        """
+        memberships: list[JSON] = (await self.me()).get("group_memberships") or []
+        admin = [m for m in memberships if str(m.get("role")) == "admin"]
+        administered = ", ".join(sorted(str(m.get("group_name")) for m in admin)) or "none"
+        matches = [m for m in memberships if str(m.get("group_name", "")).casefold() == name.strip().casefold()]
+        if not matches:
+            known = [str(m.get("group_name")) for m in memberships]
+            close = difflib.get_close_matches(name, known, n=5, cutoff=0.4)
+            hint = f" Closest: {', '.join(close)}." if close else ""
+            raise ToolError(
+                f"No group named {name!r}.{hint} Groups you administer: {administered}. "
+                "speakr_settings_get lists every group you belong to."
+            )
+        admin_matches = [m for m in matches if str(m.get("role")) == "admin"]
+        if not admin_matches:
+            raise ToolError(
+                f"You are a member of group {name!r} but not an admin, and only a group admin can put a folder "
+                f"or tag in it. Groups you administer: {administered}."
+            )
+        return int(admin_matches[0]["group_id"])
 
     async def missing_tags(self, names: list[str]) -> list[str]:
         """The names no tag has, once each, in the order given."""

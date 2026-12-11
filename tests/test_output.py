@@ -20,3 +20,18 @@ from speakr_mcp.output import utc
 )
 def test_utc(raw: str | None, expected: str | None) -> None:
     assert utc(raw) == expected
+
+
+def test_schema_drops_null_branches_titles_and_defaults() -> None:
+    from pydantic import BaseModel, Field
+
+    from speakr_mcp.output import schema
+
+    class Item(BaseModel):
+        title: str | None = Field(default=None, description="A field named title stays")
+        count: int = 0
+
+    out = schema(Item)
+    assert "title" not in out
+    assert out["properties"]["title"] == {"type": "string", "description": "A field named title stays"}
+    assert out["properties"]["count"] == {"type": "integer"}

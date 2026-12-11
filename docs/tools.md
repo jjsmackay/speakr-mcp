@@ -80,6 +80,17 @@ People named in Speakr, most used first. These names work as the `speaker` filte
 
 Your tags and folders, in pages of 100 (`cursor`). Folders include their parent folder and recording count.
 
+| Parameter | Type | Default | Notes |
+|---|---|---|---|
+| `response_format` | `concise`, `detailed` | `concise` | `detailed` adds the settings. Folders: summary prompt, hotwords, initial prompt, language, speaker counts, group and the auto-share flags. Tags: group, summary prompt, language and speaker counts, which is all Speakr's tag list returns. Prompts are clipped to 2,000 characters |
+| `cursor` | string | | Pages of 100 |
+
+### `speakr_settings_get`
+
+The active transcription connector, whether it uses hotwords, an initial prompt and speaker counts, the models you can pass as `transcription_model` with the default, and each group you belong to with your role (`admin` or `member`). Only a group admin can put a folder or tag in a group. It changes nothing and takes no parameters.
+
+A connector that ignores hotwords means hotwords on a folder or a run have no effect, and the `note` says so. The `note` also says that hotwords set on a tag in the web UI beat a folder's, and that this server can't read them. `connector` is absent on legacy setups.
+
 ## Write tools
 
 Registered only with `SPEAKR_WRITE_TOOLS_ENABLED=true`.
@@ -126,8 +137,45 @@ Queue a recording for transcription or summarising again. Each call queues a new
 | `action` | `transcribe`, `summarize` | Required. Transcribing again replaces the transcript, then the summary |
 | `language` | string | `transcribe` only: ISO 639-1 code; empty for auto-detect |
 | `min_speakers`, `max_speakers` | 1-50 | `transcribe` only |
+| `hotwords` | string | `transcribe` only: comma-separated words, used in place of the tag, folder, account and instance hotwords for this run |
+| `initial_prompt` | string | `transcribe` only: context for this run, in place of the usual one |
+| `transcription_model` | string | `transcribe` only: a model `value` from `speakr_settings_get`. Speakr uses its default for an unknown value |
 | `custom_prompt` | string | `summarize` only |
 | `prompt_mode` | `replace`, `append` | `summarize` only: how `custom_prompt` relates to the usual prompt |
 | `additional_instructions` | string | `summarize` only: context for this run |
 
 The tool refuses an argument that belongs to the other action.
+
+## Config tools
+
+Registered only with `SPEAKR_WRITE_TOOLS_ENABLED=true` and `SPEAKR_CONFIG_TOOLS_ENABLED=true`. They change the settings that apply to every recording in a folder or with a tag, at its next transcription or summary. Changing `group`, `auto_share` or `share_with_group_lead` shares or unshares every recording in the folder or with the tag at once, needs the `share` scope, and needs you to be an admin of the group. Both tools take names, send only the fields you pass, check every name before any write, refuse a call with nothing to change, and return the settings after the change.
+
+Settings resolve in this order, first non-empty wins: the run, the recording's first tag, its folder, the owner's account settings, then the instance defaults. An empty string clears a field, and the account and instance defaults then apply. Account and instance hotwords and prompts are outside the API, so this server can't read or change them.
+
+### `speakr_folder_update`
+
+| Parameter | Type | Notes |
+|---|---|---|
+| `folder` | name | Required. The folder to change |
+| `create` | boolean | Default `false`. When `true` and no folder has the name, create it. An existing folder is changed as if `create` were not passed |
+| `new_name` | string | Rename an existing folder |
+| `parent` | name | Parent folder. `""` makes it top level |
+| `group` | name | A group you administer, from `speakr_settings_get`. `""` makes the folder personal. Refused for a folder with subfolders |
+| `auto_share`, `share_with_group_lead` | boolean | Group folders only |
+| `summary_prompt`, `hotwords`, `initial_prompt`, `language` | string | `""` clears the field |
+| `min_speakers`, `max_speakers` | 1-50 | |
+
+Returns the folder's settings after the change, `changed`, `created`, a `note`, and after a sharing change `recordings`, the number of recordings in the folder. The tool re-reads the folder after the write and fails when hotwords or the initial prompt did not stick, which means Speakr is too old for those fields.
+
+### `speakr_tag_update`
+
+| Parameter | Type | Notes |
+|---|---|---|
+| `tag` | name | Required. A name more than one tag has is refused |
+| `create` | boolean | Default `false`. Creates a tag no tag has the name of |
+| `new_name` | string | Rename an existing tag |
+| `group` | name | A group you administer. `""` makes the tag personal |
+| `auto_share`, `share_with_group_lead` | boolean | Group tags only |
+| `summary_prompt` | string | `""` clears it |
+
+Returns the tag's settings after the change, `changed`, `created`, a `note`, and after a sharing change `recordings`, the number of recordings with the tag. There are no hotword or initial prompt fields: Speakr's v1 tag routes drop them, so set those on a tag in the web UI.

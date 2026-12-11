@@ -171,6 +171,7 @@ class Settings:
     speakr_url: str
     api_token: str | None = field(default=None, repr=False)
     write_tools_enabled: bool = False
+    config_tools_enabled: bool = False
     http_token: str | None = field(default=None, repr=False)
     allowed_hosts: tuple[str, ...] = ()
     timeout_seconds: float = 30.0
@@ -200,10 +201,18 @@ class Settings:
             timeout = float(timeout_raw)
         except ValueError as exc:
             raise ConfigError(f"SPEAKR_TIMEOUT_SECONDS must be a number, got {timeout_raw!r}") from exc
+        write_tools = _flag(env.get("SPEAKR_WRITE_TOOLS_ENABLED"))
+        config_tools = _flag(env.get("SPEAKR_CONFIG_TOOLS_ENABLED"))
+        if config_tools and not write_tools:
+            raise ConfigError(
+                "SPEAKR_CONFIG_TOOLS_ENABLED needs SPEAKR_WRITE_TOOLS_ENABLED=true. "
+                "Turn on write tools, or turn off config tools."
+            )
         return cls(
             speakr_url=_normalise_url(env["SPEAKR_URL"]),
             api_token=(env.get("SPEAKR_API_TOKEN") or "").strip() or None,
-            write_tools_enabled=_flag(env.get("SPEAKR_WRITE_TOOLS_ENABLED")),
+            write_tools_enabled=write_tools,
+            config_tools_enabled=config_tools,
             http_token=(env.get("SPEAKR_MCP_HTTP_TOKEN") or "").strip() or None,
             allowed_hosts=hosts,
             timeout_seconds=timeout,

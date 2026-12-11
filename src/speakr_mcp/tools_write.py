@@ -11,11 +11,14 @@ from fastmcp.tools import ToolResult
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from speakr_mcp.client import SpeakrClient
-from speakr_mcp.models import AssignResult, ProcessResult, UpdateResult
-from speakr_mcp.output import result, schema
+from speakr_mcp.client import SHARING_FIELDS, SpeakrClient
+from speakr_mcp.models import AssignResult, FolderUpdateResult, ProcessResult, TagUpdateResult, UpdateResult
+from speakr_mcp.output import MAX_PROMPT_CHARS, clip, folder_settings, result, schema
 
-WRITE_TOOLS = frozenset({"speakr_recording_update", "speakr_recording_process", "speakr_speakers_assign"})
+RECORDING_WRITE_TOOLS = frozenset({"speakr_recording_update", "speakr_recording_process", "speakr_speakers_assign"})
+# Registered only with SPEAKR_CONFIG_TOOLS_ENABLED as well: they change every recording in a folder or with a tag.
+CONFIG_TOOLS = frozenset({"speakr_folder_update", "speakr_tag_update"})
+WRITE_TOOLS = RECORDING_WRITE_TOOLS | CONFIG_TOOLS
 
 # Speakr's field names, as the agent passes them.
 FIELD_NAMES = {"folder_id": "folder", "is_inbox": "inbox", "is_highlighted": "starred", "is_archived": "archived"}
@@ -26,6 +29,30 @@ UPDATE = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent
 ASSIGN = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=False)
 # Replaces the transcript or summary with a new model run; each call queues a new job.
 PROCESS = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=False, open_world_hint=False)
+
+
+# Overwrites the settings it is given and can share or unshare recordings; the same call twice leaves the same state.
+CONFIG = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=False)
+
+FOLDER_FIELD_NAMES = {
+    "name": "name",
+    "parent_id": "parent",
+    "group_id": "group",
+    "auto_share_on_apply": "auto_share",
+    "custom_prompt": "summary_prompt",
+    "default_hotwords": "hotwords",
+    "default_initial_prompt": "initial_prompt",
+    "default_language": "language",
+    "default_min_speakers": "min_speakers",
+    "default_max_speakers": "max_speakers",
+}
+TAG_FIELD_NAMES = {
+    "group_id": "group",
+    "auto_share_on_apply": "auto_share",
+    "custom_prompt": "summary_prompt",
+}
+
+TAG_PRECEDENCE = "Hotwords set on a tag in the web UI beat the folder's, and this server cannot read them."
 
 
 def _meeting_date(value: str) -> str:
@@ -196,6 +223,25 @@ def register_write_tools(mcp: FastMCP, client: SpeakrClient) -> None:
         ] = None,
         min_speakers: Annotated[int | None, Field(ge=1, le=50, description="transcribe only")] = None,
         max_speakers: Annotated[int | None, Field(ge=1, le=50, description="transcribe only")] = None,
+        hotwords: Annotated[
+            str | None,
+            Field(
+                max_length=2_000,
+                description="transcribe only: comma-separated words to listen for, in place of the tag, folder, "
+                "account and instance hotwords",
+            ),
+        ] = None,
+        initial_prompt: Annotated[
+            str | None,
+            Field(max_length=2_000, description="transcribe only: context for this run, in place of the usual one"),
+        ] = None,
+        transcription_model: Annotated[
+            str | None,
+            Field(
+                max_length=200,
+                description="transcribe only: a model value from speakr_settings_get; Speakr uses its default if unknown",
+            ),
+        ] = None,
         custom_prompt: Annotated[
             str | None, Field(max_length=20_000, description="summarize only: prompt for this run")
         ] = None,
@@ -214,7 +260,14 @@ def register_write_tools(mcp: FastMCP, client: SpeakrClient) -> None:
         again. Re-summarising replaces the summary. The job runs in the background: check progress with
         speakr_recording_get.
         """
-        transcribe_args = {"language": language, "min_speakers": min_speakers, "max_speakers": max_speakers}
+        transcribe_args = {
+            "language": language,
+            "min_speakers": min_speakers,
+            "max_speakers": max_speakers,
+            "hotwords": hotwords,
+            "initial_prompt": initial_prompt,
+            "transcription_model": transcription_model,
+        }
         summarize_args = {
             "custom_prompt": custom_prompt,
             "prompt_mode": prompt_mode,
@@ -223,7 +276,8 @@ def register_write_tools(mcp: FastMCP, client: SpeakrClient) -> None:
         own, other = (transcribe_args, summarize_args) if action == "transcribe" else (summarize_args, transcribe_args)
         stray = [k for k, v in other.items() if v is not None]
         if stray:
-            raise ToolError(f"{', '.join(stray)} do not apply to action '{action}'. Leave them out.")
+            owner = "summarize" if action == "transcribe" else "transcribe"
+            raise ToolError(f"{', '.join(stray)} apply only to action '{owner}', not '{action}'. Leave them out.")
         if min_speakers and max_speakers and min_speakers > max_speakers:
             raise ToolError("min_speakers must not be more than max_speakers.")
         if prompt_mode == "append" and not custom_prompt:
@@ -285,3 +339,313 @@ def register_write_tools(mcp: FastMCP, client: SpeakrClient) -> None:
             assigned={key: name.strip() for key, name in names.items()},
         )
         return result(out, f"Named {len(names)} speaker(s) on recording {recording_id}")
+
+
+def _same(current: Any, value: Any) -> bool:
+    """Is a stored value what the caller asked for? Empty text and null are the same."""
+    if isinstance(value, bool):
+        return bool(current) == value
+    if isinstance(value, str):
+        return str(current or "").strip() == value.strip()
+    return bool(current == value)
+
+
+def _matches(items: list[dict[str, Any]], name: str) -> list[dict[str, Any]]:
+    return [i for i in items if str(i.get("name", "")).strip().casefold() == name.strip().casefold()]
+
+
+def _ambiguous(kind: str, name: str, found: list[dict[str, Any]]) -> ToolError:
+    ids = ", ".join(str(i.get("id")) for i in found)
+    return ToolError(
+        f"The {kind} name {name!r} is ambiguous: more than one {kind} has it (ids {ids}), for example a personal "
+        "and a group one. Nothing was changed. Rename one in Speakr to tell them apart."
+    )
+
+
+def _shared_with(item: dict[str, Any], group: str | None) -> str | None:
+    """Who a folder or tag shares its recordings with, or None when it shares them with no one."""
+    if not item.get("group_id"):
+        return None
+    name = group or "the group"
+    if item.get("auto_share_on_apply"):
+        return f"every member of {name}"
+    if item.get("share_with_group_lead"):
+        return f"the admins of {name}"
+    return None
+
+
+def _sharing_note(
+    kind: str, count: int | None, after: dict[str, Any], group: str | None, before: dict[str, Any] | None = None
+) -> str | None:
+    """What sharing the `count` recordings in a folder or with a tag have after a sharing change.
+
+    `before` is the item as it was, when known. A tag's share flags aren't in Speakr's tag list, so for a tag
+    only the state after the change is described.
+    """
+    if count is None:
+        return None
+    plural = "recording" if count == 1 else "recordings"
+    where = "in the folder" if kind == "folder" else "with the tag"
+    now = _shared_with(after, group)
+    if now:
+        return f"The {count} {plural} {where} are now shared with {now}."
+    if before is not None and not _shared_with(before, None):
+        return None
+    return f"This {kind} no longer shares its {count} {plural} with anyone; shares made by hand or by another group folder or tag stay."
+
+
+def _share_flags_need_group(flags: tuple[bool | None, bool | None], group_id: Any) -> None:
+    if any(flags) and group_id is None:
+        raise ToolError(
+            "auto_share and share_with_group_lead apply to group items only. Pass a group, or leave them out."
+        )
+
+
+def register_config_tools(mcp: FastMCP, client: SpeakrClient) -> None:
+    """Folder and tag settings. Registered only with both the write and the config flags."""
+
+    @mcp.tool(annotations=CONFIG, output_schema=schema(FolderUpdateResult))
+    async def speakr_folder_update(
+        folder: Annotated[
+            str, Field(min_length=1, max_length=200, description="Folder name, as speakr_folders_list shows it")
+        ],
+        create: Annotated[bool, Field(description="Create the folder if no folder has this name")] = False,
+        new_name: Annotated[str | None, Field(max_length=200, description="Rename the folder")] = None,
+        parent: Annotated[
+            str | None, Field(max_length=200, description='Parent folder name; "" makes it top level')
+        ] = None,
+        group: Annotated[
+            str | None, Field(max_length=200, description='Group name, from speakr_settings_get; "" makes it personal')
+        ] = None,
+        auto_share: Annotated[bool | None, Field(description="Group folders: share recordings with the group")] = None,
+        share_with_group_lead: Annotated[
+            bool | None, Field(description="Group folders: share with group admins")
+        ] = None,
+        summary_prompt: Annotated[
+            str | None, Field(max_length=20_000, description='Summary prompt for recordings here; "" clears it')
+        ] = None,
+        hotwords: Annotated[
+            str | None, Field(max_length=2_000, description='Comma-separated words to listen for; "" clears them')
+        ] = None,
+        initial_prompt: Annotated[
+            str | None, Field(max_length=2_000, description='Transcription context prompt; "" clears it')
+        ] = None,
+        language: Annotated[
+            str | None, Field(max_length=10, description='ISO 639-1 code such as en; "" clears it')
+        ] = None,
+        min_speakers: Annotated[int | None, Field(ge=1, le=50, description="Fewest speakers")] = None,
+        max_speakers: Annotated[int | None, Field(ge=1, le=50, description="Most speakers")] = None,
+    ) -> ToolResult:
+        """Create or change a Speakr folder by name. Only the fields you pass change; "" clears a text field.
+
+        Settings apply to every recording in the folder at its next transcription or summary. Changing group,
+        auto_share or share_with_group_lead shares or unshares every recording in the folder at once, and needs
+        the share scope and group admin rights.
+        """
+        name = folder.strip()
+        wanted: dict[str, Any] = {
+            "name": new_name.strip() if new_name is not None else None,
+            "auto_share_on_apply": auto_share,
+            "share_with_group_lead": share_with_group_lead,
+            "custom_prompt": summary_prompt,
+            "default_hotwords": hotwords,
+            "default_initial_prompt": initial_prompt,
+            "default_language": language,
+            "default_min_speakers": min_speakers,
+            "default_max_speakers": max_speakers,
+        }
+        wanted = {k: v for k, v in wanted.items() if v is not None}
+        if min_speakers and max_speakers and min_speakers > max_speakers:
+            raise ToolError("min_speakers must not be more than max_speakers.")
+
+        folders = await client.folders(fresh=True)
+        found = _matches(folders, name)
+        if len(found) > 1:
+            raise _ambiguous("folder", name, found)
+        existing = found[0] if found else None
+        if existing is None and not create:
+            if not folders:
+                raise ToolError(f"There are no folders yet. Pass create: true to make {name!r}.")
+            await client.resolve_folders([name])  # unknown name: fails with the closest names
+            raise ToolError(f"No folder named {name!r}. Pass create: true to make it.")  # pragma: no cover
+        if existing is None and new_name is not None:
+            raise ToolError("new_name renames a folder that exists. To create one, pass the name as folder.")
+        if existing is not None and not wanted and parent is None and group is None:
+            raise ToolError(
+                "Nothing to change. Pass at least one of new_name, parent, group, auto_share, share_with_group_lead, "
+                "summary_prompt, hotwords, initial_prompt, language, min_speakers or max_speakers."
+            )
+
+        # Check every name before changing anything.
+        if parent is not None:
+            parent_id = (await client.resolve_folders([parent]))[0] if parent.strip() else None
+            if existing is not None and parent_id == existing.get("id"):
+                raise ToolError("A folder cannot be its own parent.")
+            wanted["parent_id"] = parent_id
+        if group is not None:
+            group_id = await client.resolve_admin_group(group) if group.strip() else None
+            if existing is not None and group_id != existing.get("group_id"):
+                if any(f.get("parent_id") == existing.get("id") for f in folders):
+                    raise ToolError(
+                        f"Folder {name!r} has subfolders, so it cannot change group. "
+                        "Move the subfolders out first, or make a new folder in the group."
+                    )
+            wanted["group_id"] = group_id
+        effective_group = wanted["group_id"] if "group_id" in wanted else (existing or {}).get("group_id")
+        _share_flags_need_group((auto_share, share_with_group_lead), effective_group)
+
+        created = existing is None
+        if existing is not None:
+            diff = {k: v for k, v in wanted.items() if not _same(existing.get(k), v)}
+            if not diff:
+                after = existing
+                changed: dict[str, Any] = {}
+            else:
+                data = await client.update_folder(int(existing["id"]), diff)
+                changed = diff
+                folder_id = int(existing["id"])
+        else:
+            data = await client.create_folder(name, wanted)
+            changed = wanted
+            folder_id = int(data["id"])
+        if changed:
+            reread = [f for f in await client.folders(fresh=True) if f.get("id") == folder_id]
+            after = reread[0] if reread else data
+            for key in ("default_hotwords", "default_initial_prompt"):
+                if key in changed and not _same(after.get(key), changed[key]):
+                    raise ToolError(
+                        f"Speakr saved the folder but not {key.removeprefix('default_').replace('_', ' ')}. "
+                        "This Speakr is older than the folder hotword fields; upgrade it. Other fields were changed."
+                    )
+
+        names = {f.get("id"): f.get("name") for f in await client.folders()}
+        notes: list[str] = []
+        if not changed:
+            notes.append("Already as requested; nothing changed.")
+        cleared = [
+            label
+            for key, label in (("default_hotwords", "hotwords"), ("default_initial_prompt", "initial prompt"))
+            if changed.get(key) == ""
+        ]
+        if cleared:
+            notes.append(
+                f"The {' and '.join(cleared)} are cleared here, so account and instance defaults now apply to "
+                "recordings in this folder."
+            )
+        if "default_hotwords" in changed or "default_initial_prompt" in changed:
+            notes.append(TAG_PRECEDENCE)
+        sharing = bool(SHARING_FIELDS & set(changed))
+        count = after.get("recording_count") if sharing else None
+        note = _sharing_note("folder", count, after, after.get("group_name"), existing)
+        if note:
+            notes.append(note)
+        out = FolderUpdateResult(
+            folder=str(after.get("name") or name),
+            created=created,
+            changed=[FOLDER_FIELD_NAMES.get(k, k) for k in changed],
+            parent=names.get(after.get("parent_id")),
+            group=after.get("group_name"),
+            recordings=count,
+            **folder_settings(after),
+            note=" ".join(notes) or None,
+        )
+        verb = "Created" if created else "Changed" if changed else "No change to"
+        return result(out, f"{verb} folder {out.folder}" + (f": {', '.join(out.changed)}" if out.changed else ""))
+
+    @mcp.tool(annotations=CONFIG, output_schema=schema(TagUpdateResult))
+    async def speakr_tag_update(
+        tag: Annotated[str, Field(min_length=1, max_length=200, description="Tag name, as speakr_tags_list shows it")],
+        create: Annotated[bool, Field(description="Create the tag if no tag has this name")] = False,
+        new_name: Annotated[str | None, Field(max_length=200, description="Rename the tag")] = None,
+        group: Annotated[
+            str | None, Field(max_length=200, description='Group name, from speakr_settings_get; "" makes it personal')
+        ] = None,
+        auto_share: Annotated[
+            bool | None, Field(description="Group tags: share tagged recordings with the group")
+        ] = None,
+        share_with_group_lead: Annotated[bool | None, Field(description="Group tags: share with group admins")] = None,
+        summary_prompt: Annotated[
+            str | None, Field(max_length=20_000, description='Summary prompt for recordings with the tag; "" clears it')
+        ] = None,
+    ) -> ToolResult:
+        """Create or change a Speakr tag by name. Only the fields you pass change; "" clears the summary prompt.
+
+        Changing group, auto_share or share_with_group_lead shares or unshares every recording with the tag at
+        once, and needs the share scope and group admin rights. Tag hotwords can't be set here.
+        """
+        name = tag.strip()
+        wanted: dict[str, Any] = {
+            "name": new_name.strip() if new_name is not None else None,
+            "auto_share_on_apply": auto_share,
+            "share_with_group_lead": share_with_group_lead,
+            "custom_prompt": summary_prompt,
+        }
+        wanted = {k: v for k, v in wanted.items() if v is not None}
+
+        tags = await client.tags(fresh=True)
+        found = _matches(tags, name)
+        if len(found) > 1:
+            raise _ambiguous("tag", name, found)
+        existing = found[0] if found else None
+        if existing is None and not create:
+            await client.resolve_tags([name])  # unknown name: fails with the closest names
+            raise ToolError(f"No tag named {name!r}. Pass create: true to make it.")  # pragma: no cover
+        if existing is None and new_name is not None:
+            raise ToolError("new_name renames a tag that exists. To create one, pass the name as tag.")
+        if existing is not None and not wanted and group is None:
+            raise ToolError(
+                "Nothing to change. Pass at least one of new_name, group, auto_share, share_with_group_lead "
+                "or summary_prompt."
+            )
+        if group is not None:
+            wanted["group_id"] = await client.resolve_admin_group(group) if group.strip() else None
+        effective_group = wanted["group_id"] if "group_id" in wanted else (existing or {}).get("group_id")
+        _share_flags_need_group((auto_share, share_with_group_lead), effective_group)
+
+        flags: dict[str, Any] = {
+            k: wanted.pop(k) for k in ("auto_share_on_apply", "share_with_group_lead") if k in wanted
+        }
+        created = existing is None
+        if existing is not None:
+            diff = {k: v for k, v in wanted.items() if not _same(existing.get(k), v)}
+            # The tag list does not return the flags, so a flag that is passed is always sent.
+            diff.update({k: v for k, v in flags.items() if k not in existing or not _same(existing.get(k), v)})
+            data = await client.update_tag(int(existing["id"]), diff) if diff else existing
+            tag_id = int(existing["id"])
+            changed = diff
+        else:
+            data = await client.create_tag(name, wanted)
+            tag_id = int(data["id"])
+            changed = dict(wanted)
+            if flags:
+                data = await client.update_tag(tag_id, flags)
+                changed.update(flags)
+        client.forget("tags")
+
+        notes: list[str] = []
+        if not changed:
+            notes.append("Already as requested; nothing changed.")
+        sharing = bool(SHARING_FIELDS & set(changed))
+        count: int | None = None
+        group_name = data.get("group_name")
+        if not group_name and data.get("group_id") is not None:
+            memberships = (await client.me()).get("group_memberships") or []
+            group_name = next((m.get("group_name") for m in memberships if m.get("group_id") == data["group_id"]), None)
+        if sharing:
+            count = 0 if created else await client.count_recordings(tag_id)
+        note = _sharing_note("tag", count, data, group_name)
+        if note:
+            notes.append(note)
+        out = TagUpdateResult(
+            tag=str(data.get("name") or name),
+            created=created,
+            changed=[TAG_FIELD_NAMES.get(k, k) for k in changed],
+            group=group_name,
+            auto_share=data.get("auto_share_on_apply"),
+            share_with_group_lead=data.get("share_with_group_lead"),
+            summary_prompt=clip(data.get("custom_prompt"), MAX_PROMPT_CHARS),
+            recordings=count,
+            note=" ".join(notes) or None,
+        )
+        verb = "Created" if created else "Changed" if changed else "No change to"
+        return result(out, f"{verb} tag {out.tag}" + (f": {', '.join(out.changed)}" if out.changed else ""))

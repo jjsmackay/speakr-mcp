@@ -147,6 +147,11 @@ class Tag(BaseModel):
     name: str
     is_group_tag: bool | None = None
     can_edit: bool | None = None
+    group: str | None = Field(default=None, description="detailed only")
+    summary_prompt: str | None = Field(default=None, description="detailed only")
+    language: str | None = Field(default=None, description="detailed only")
+    min_speakers: int | None = Field(default=None, description="detailed only")
+    max_speakers: int | None = Field(default=None, description="detailed only")
 
 
 class TagList(BaseModel):
@@ -160,6 +165,14 @@ class Folder(BaseModel):
     is_group_folder: bool | None = None
     group: str | None = None
     recording_count: int | None = None
+    auto_share: bool | None = Field(default=None, description="detailed only")
+    share_with_group_lead: bool | None = Field(default=None, description="detailed only")
+    summary_prompt: str | None = Field(default=None, description="detailed only")
+    hotwords: str | None = Field(default=None, description="detailed only")
+    initial_prompt: str | None = Field(default=None, description="detailed only")
+    language: str | None = Field(default=None, description="detailed only")
+    min_speakers: int | None = Field(default=None, description="detailed only")
+    max_speakers: int | None = Field(default=None, description="detailed only")
 
 
 class FolderList(BaseModel):
@@ -187,3 +200,58 @@ class AssignResult(BaseModel):
     recording_id: int
     participants: str | None = Field(default=None, description="The recording's participants after the change")
     assigned: dict[str, str] = Field(default_factory=dict, description="Each key you passed and the name it now has")
+
+
+class Capabilities(BaseModel):
+    hotwords: bool | None = Field(default=None, description="The connector uses hotwords")
+    initial_prompt: bool | None = Field(default=None, description="The connector uses an initial prompt")
+    speaker_counts: bool | None = Field(default=None, description="The connector honours min and max speakers")
+
+
+class ModelChoice(BaseModel):
+    value: str = Field(description="Pass as transcription_model")
+    label: str | None = None
+
+
+class GroupRole(BaseModel):
+    name: str
+    role: str = Field(description="admin or member; only an admin can put a folder or tag in a group")
+
+
+class SettingsResult(BaseModel):
+    connector: str | None = Field(default=None, description="Active transcription connector; absent on legacy setups")
+    capabilities: Capabilities | None = None
+    models: list[ModelChoice] = Field(default_factory=list)
+    default_model: str | None = None
+    groups: list[GroupRole] = Field(default_factory=list)
+    note: str | None = None
+
+
+class FolderUpdateResult(BaseModel):
+    folder: str
+    created: bool = Field(default=False, description="True when this call created the folder")
+    changed: list[str] = Field(default_factory=list, description="Fields this call changed")
+    parent: str | None = None
+    group: str | None = None
+    auto_share: bool | None = None
+    share_with_group_lead: bool | None = None
+    summary_prompt: str | None = Field(default=None, description="Clipped to 2,000")
+    hotwords: str | None = None
+    initial_prompt: str | None = Field(default=None, description="Clipped to 2,000")
+    language: str | None = None
+    min_speakers: int | None = None
+    max_speakers: int | None = None
+    recordings: int | None = Field(default=None, description="Recordings in the folder, after a sharing change")
+    note: str | None = None
+
+
+class TagUpdateResult(BaseModel):
+    tag: str
+    created: bool = Field(default=False, description="True when this call created the tag")
+    changed: list[str] = Field(default_factory=list, description="Fields this call changed")
+    group: str | None = None
+    auto_share: bool | None = None
+    share_with_group_lead: bool | None = None
+    summary_prompt: str | None = Field(default=None, description="Clipped to 2,000")
+    recordings: int | None = Field(default=None, description="Recordings with the tag, after a sharing change")
+    note: str | None = None

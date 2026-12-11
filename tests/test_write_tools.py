@@ -7,7 +7,7 @@ import pytest
 import respx
 from fastmcp import Client
 
-from speakr_mcp.tools_write import WRITE_TOOLS
+from speakr_mcp.tools_write import CONFIG_TOOLS, RECORDING_WRITE_TOOLS, WRITE_TOOLS
 
 from .conftest import TAGS, ServerFactory
 
@@ -264,6 +264,42 @@ async def test_process_rejects_stray_args(api: respx.MockRouter, write_client: C
     assert "language" in res.content[0].text
 
 
+async def test_process_transcribe_with_hotwords_prompt_and_model(
+    api: respx.MockRouter, write_client: Client[Any]
+) -> None:
+    route = api.post("/recordings/9/transcribe").respond(json={"status": "QUEUED"})
+    res = await write_client.call_tool(
+        "speakr_recording_process",
+        {
+            "recording_id": 9,
+            "action": "transcribe",
+            "hotwords": "Kestrel, Larkspur",
+            "initial_prompt": "Harbour planning.",
+            "transcription_model": "large-v3",
+        },
+    )
+    assert not res.is_error, res
+    assert json.loads(route.calls.last.request.content) == {
+        "hotwords": "Kestrel, Larkspur",
+        "initial_prompt": "Harbour planning.",
+        "transcription_model": "large-v3",
+    }
+
+
+@pytest.mark.parametrize("field", ["hotwords", "initial_prompt", "transcription_model"])
+async def test_process_summarize_refuses_transcribe_fields(
+    api: respx.MockRouter, write_client: Client[Any], field: str
+) -> None:
+    route = api.post("/recordings/9/summarize").respond(json={})
+    res = await write_client.call_tool(
+        "speakr_recording_process", {"recording_id": 9, "action": "summarize", field: "x"}, raise_on_error=False
+    )
+    assert res.is_error
+    assert field in res.content[0].text
+    assert "only to action 'transcribe'" in res.content[0].text
+    assert not route.called
+
+
 def speakers_412(named: dict[str, str] | None = None) -> dict[str, Any]:
     named = named or {}
     return {
@@ -364,3 +400,353 @@ async def test_assign_transcript_not_ready(api: respx.MockRouter, write_client: 
     )
     assert res.is_error
     assert "Wait until speakr_recording_get shows it finished" in res.content[0].text
+
+
+# -- config tools ---------------------------------------------------------------------
+
+ME = {
+    "group_memberships": [
+        {"group_id": 3, "group_name": "Quarry", "role": "member"},
+        {"group_id": 4, "group_name": "Harbour Crew", "role": "admin"},
+    ]
+}
+
+
+def folder(**overrides: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "id": 9,
+        "name": "Harbour",
+        "parent_id": None,
+        "group_id": None,
+        "group_name": None,
+        "is_group_folder": False,
+        "recording_count": 12,
+        "custom_prompt": None,
+        "default_hotwords": None,
+        "default_initial_prompt": None,
+        "default_language": None,
+        "default_min_speakers": None,
+        "default_max_speakers": None,
+        "auto_share_on_apply": False,
+        "share_with_group_lead": False,
+    }
+    base.update(overrides)
+    return base
+
+
+def folders_then(api: respx.MockRouter, *lists: list[dict[str, Any]]) -> None:
+    """Each call to GET /folders gets the next list; the last one repeats."""
+    api.get("/folders").mock(
+        side_effect=[respx.MockResponse(json=items) for items in lists] + [respx.MockResponse(json=lists[-1])] * 5
+    )
+
+
+async def call(client: Client[Any], tool: str, args: dict[str, Any]) -> Any:
+    return await client.call_tool(tool, args, raise_on_error=False)
+
+
+async def test_config_tools_off_without_flag(api: respx.MockRouter, make_server: ServerFactory) -> None:
+    async with Client(make_server(write_tools_enabled=True)) as client:
+        names = {t.name for t in await client.list_tools()}
+    assert names >= RECORDING_WRITE_TOOLS
+    assert not names & CONFIG_TOOLS
+
+
+async def test_config_tools_on_with_both_flags(api: respx.MockRouter, write_client: Client[Any]) -> None:
+    names = {t.name for t in await write_client.list_tools()}
+    assert CONFIG_TOOLS <= names
+
+
+async def test_folder_set_hotwords_only(api: respx.MockRouter, write_client: Client[Any]) -> None:
+    folders_then(api, [folder()], [folder(default_hotwords="Kestrel, Larkspur")])
+    patch = api.patch("/folders/9").respond(json=folder())
+    res = await call(write_client, "speakr_folder_update", {"folder": "harbour", "hotwords": "Kestrel, Larkspur"})
+    assert not res.is_error, res
+    assert json.loads(patch.calls.last.request.content) == {"default_hotwords": "Kestrel, Larkspur"}
+    assert res.structured_content["hotwords"] == "Kestrel, Larkspur"
+    assert res.structured_content["changed"] == ["hotwords"]
+    assert "tag in the web UI" in res.structured_content["note"]
+
+
+async def test_folder_clear_initial_prompt_says_defaults_apply(
+    api: respx.MockRouter, write_client: Client[Any]
+) -> None:
+    folders_then(api, [folder(default_initial_prompt="A Kestrel recording")], [folder()])
+    patch = api.patch("/folders/9").respond(json=folder())
+    res = await call(write_client, "speakr_folder_update", {"folder": "Harbour", "initial_prompt": ""})
+    assert not res.is_error, res
+    assert json.loads(patch.calls.last.request.content) == {"default_initial_prompt": ""}
+    assert "account and instance defaults now apply" in res.structured_content["note"]
+    assert "initial_prompt" not in res.structured_content
+
+
+async def test_folder_unknown_name_suggests_and_changes_nothing(
+    api: respx.MockRouter, write_client: Client[Any]
+) -> None:
+    folders_then(api, [folder()])
+    patch = api.patch("/folders/9")
+    post = api.post("/folders")
+    res = await call(write_client, "speakr_folder_update", {"folder": "Harbor", "hotwords": "x"})
+    assert res.is_error
+    assert "Harbour" in res.content[0].text
+    assert not patch.called
+    assert not post.called
+
+
+async def test_folder_create_in_group_with_auto_share(api: respx.MockRouter, write_client: Client[Any]) -> None:
+    group_folder = folder(
+        id=10, name="Pit", group_id=4, group_name="Harbour Crew", auto_share_on_apply=True, recording_count=0
+    )
+    folders_then(api, [folder()], [folder(), group_folder])
+    api.get("/users/me").respond(json=ME)
+    post = api.post("/folders").respond(201, json=group_folder)
+    res = await call(
+        write_client,
+        "speakr_folder_update",
+        {"folder": "Pit", "create": True, "group": "harbour crew", "auto_share": True},
+    )
+    assert not res.is_error, res
+    assert json.loads(post.calls.last.request.content) == {
+        "name": "Pit",
+        "group_id": 4,
+        "auto_share_on_apply": True,
+    }
+    assert res.structured_content["created"] is True
+    assert res.structured_content["group"] == "Harbour Crew"
+    assert res.structured_content["auto_share"] is True
+
+
+async def test_folder_create_true_on_existing_folder_changes_it(
+    api: respx.MockRouter, write_client: Client[Any]
+) -> None:
+    folders_then(api, [folder()], [folder(default_language="en")])
+    post = api.post("/folders")
+    patch = api.patch("/folders/9").respond(json=folder())
+    res = await call(write_client, "speakr_folder_update", {"folder": "Harbour", "create": True, "language": "en"})
+    assert not res.is_error, res
+    assert not post.called
+    assert json.loads(patch.calls.last.request.content) == {"default_language": "en"}
+    assert res.structured_content["created"] is False
+
+
+async def test_folder_not_group_admin_changes_nothing(api: respx.MockRouter, write_client: Client[Any]) -> None:
+    folders_then(api, [folder()])
+    api.get("/users/me").respond(json=ME)
+    patch = api.patch("/folders/9")
+    res = await call(write_client, "speakr_folder_update", {"folder": "Harbour", "group": "Quarry", "hotwords": "x"})
+    assert res.is_error
+    assert "Harbour Crew" in res.content[0].text
+    assert not patch.called
+
+
+async def test_folder_unknown_group_lists_administered(api: respx.MockRouter, write_client: Client[Any]) -> None:
+    folders_then(api, [folder()])
+    api.get("/users/me").respond(json=ME)
+    res = await call(write_client, "speakr_folder_update", {"folder": "Harbour", "group": "Nowhere"})
+    assert res.is_error
+    assert "Groups you administer: Harbour Crew" in res.content[0].text
+
+
+async def test_folder_unknown_parent_fails_before_any_write(api: respx.MockRouter, write_client: Client[Any]) -> None:
+    folders_then(api, [folder(), folder(id=2, name="Clients")])
+    patch = api.patch("/folders/9")
+    res = await call(write_client, "speakr_folder_update", {"folder": "Harbour", "parent": "Clinets", "hotwords": "x"})
+    assert res.is_error
+    assert "Clients" in res.content[0].text
+    assert not patch.called
+
+
+async def test_folder_with_subfolders_cannot_change_group(api: respx.MockRouter, write_client: Client[Any]) -> None:
+    folders_then(api, [folder(), folder(id=10, name="Child", parent_id=9)])
+    api.get("/users/me").respond(json=ME)
+    patch = api.patch("/folders/9")
+    res = await call(write_client, "speakr_folder_update", {"folder": "Harbour", "group": "Harbour Crew"})
+    assert res.is_error
+    assert "subfolders" in res.content[0].text
+    assert not patch.called
+
+
+async def test_folder_sharing_change_reports_count(api: respx.MockRouter, write_client: Client[Any]) -> None:
+    before = folder(group_id=4, group_name="Harbour Crew", is_group_folder=True)
+    folders_then(api, [before], [{**before, "auto_share_on_apply": True}])
+    patch = api.patch("/folders/9").respond(json=before)
+    res = await call(write_client, "speakr_folder_update", {"folder": "Harbour", "auto_share": True})
+    assert not res.is_error, res
+    assert json.loads(patch.calls.last.request.content) == {"auto_share_on_apply": True}
+    assert res.structured_content["recordings"] == 12
+    assert (
+        "12 recordings in the folder are now shared with every member of Harbour Crew" in res.structured_content["note"]
+    )
+
+
+async def test_folder_into_group_without_sharing_claims_nothing_ended(
+    api: respx.MockRouter, write_client: Client[Any]
+) -> None:
+    api.get("/users/me").respond(
+        json={"group_memberships": [{"group_id": 4, "group_name": "Harbour Crew", "role": "admin"}]}
+    )
+    before = folder()
+    folders_then(api, [before], [{**before, "group_id": 4, "group_name": "Harbour Crew"}])
+    api.patch("/folders/9").respond(json=before)
+    res = await call(write_client, "speakr_folder_update", {"folder": "Harbour", "group": "Harbour Crew"})
+    assert not res.is_error, res
+    assert "no longer shares" not in (res.structured_content.get("note") or "")
+
+
+async def test_folder_lead_only_after_auto_share_off(api: respx.MockRouter, write_client: Client[Any]) -> None:
+    before = folder(group_id=4, group_name="Harbour Crew", auto_share_on_apply=True, share_with_group_lead=True)
+    folders_then(api, [before], [{**before, "auto_share_on_apply": False}])
+    api.patch("/folders/9").respond(json=before)
+    res = await call(write_client, "speakr_folder_update", {"folder": "Harbour", "auto_share": False})
+    assert not res.is_error, res
+    assert "now shared with the admins of Harbour Crew" in res.structured_content["note"]
+
+
+async def test_folder_sharing_off_says_access_ended(api: respx.MockRouter, write_client: Client[Any]) -> None:
+    before = folder(group_id=4, group_name="Harbour Crew", auto_share_on_apply=True)
+    folders_then(api, [before], [{**before, "auto_share_on_apply": False}])
+    api.patch("/folders/9").respond(json=before)
+    res = await call(write_client, "speakr_folder_update", {"folder": "Harbour", "auto_share": False})
+    assert not res.is_error, res
+    assert "no longer shares its 12 recordings" in res.structured_content["note"]
+
+
+async def test_folder_update_with_no_folders_suggests_create(api: respx.MockRouter, write_client: Client[Any]) -> None:
+    folders_then(api, [])
+    res = await call(write_client, "speakr_folder_update", {"folder": "Harbour", "hotwords": "Kestrel"})
+    assert res.is_error
+    assert "create: true" in res.content[0].text
+
+
+async def test_folder_auto_share_needs_a_group(api: respx.MockRouter, write_client: Client[Any]) -> None:
+    folders_then(api, [folder()])
+    patch = api.patch("/folders/9")
+    res = await call(write_client, "speakr_folder_update", {"folder": "Harbour", "auto_share": True})
+    assert res.is_error
+    assert "group" in res.content[0].text
+    assert not patch.called
+
+
+async def test_folder_without_share_scope_names_it(api: respx.MockRouter, write_client: Client[Any]) -> None:
+    before = folder(group_id=4, group_name="Harbour Crew")
+    folders_then(api, [before])
+    api.patch("/folders/9").respond(
+        403, json={"error": "scope", "code": "insufficient_scope", "required_scopes": ["share"]}
+    )
+    res = await call(write_client, "speakr_folder_update", {"folder": "Harbour", "auto_share": True})
+    assert res.is_error
+    assert "'share' scope" in res.content[0].text
+
+
+async def test_folder_hotwords_that_did_not_stick_fail(api: respx.MockRouter, write_client: Client[Any]) -> None:
+    folders_then(api, [folder()], [folder()])
+    api.patch("/folders/9").respond(json=folder())
+    res = await call(write_client, "speakr_folder_update", {"folder": "Harbour", "hotwords": "Kestrel"})
+    assert res.is_error
+    assert "older than the folder hotword fields" in res.content[0].text
+
+
+async def test_folder_nothing_to_change_refused(api: respx.MockRouter, write_client: Client[Any]) -> None:
+    folders_then(api, [folder()])
+    res = await call(write_client, "speakr_folder_update", {"folder": "Harbour"})
+    assert res.is_error
+    assert "Nothing to change" in res.content[0].text
+
+
+async def test_folder_already_as_requested_writes_nothing(api: respx.MockRouter, write_client: Client[Any]) -> None:
+    folders_then(api, [folder(default_hotwords="Kestrel")])
+    patch = api.patch("/folders/9")
+    res = await call(write_client, "speakr_folder_update", {"folder": "Harbour", "hotwords": "Kestrel"})
+    assert not res.is_error, res
+    assert not patch.called
+    assert "Already as requested" in res.structured_content["note"]
+
+
+async def test_folder_ambiguous_name_refused(api: respx.MockRouter, write_client: Client[Any]) -> None:
+    folders_then(api, [folder(), folder(id=10, group_id=4)])
+    res = await call(write_client, "speakr_folder_update", {"folder": "Harbour", "hotwords": "x"})
+    assert res.is_error
+    assert "ambiguous" in res.content[0].text
+
+
+KESTREL = {"id": 2, "name": "Kestrel", "is_group_tag": False, "can_edit": True, "custom_prompt": None, "group_id": None}
+
+
+async def test_tag_create_group_tag_with_auto_share(api: respx.MockRouter, write_client: Client[Any]) -> None:
+    api.get("/tags").respond(json={"tags": [{"id": 1, "name": "Client"}]})
+    api.get("/users/me").respond(json=ME)
+    post = api.post("/tags").respond(
+        201, json={"id": 8, "name": "Kestrel", "group_id": 4, "group_name": "Harbour Crew"}
+    )
+    put = api.put("/tags/8").respond(
+        json={"id": 8, "name": "Kestrel", "group_id": 4, "group_name": "Harbour Crew", "auto_share_on_apply": True}
+    )
+    res = await call(
+        write_client,
+        "speakr_tag_update",
+        {"tag": "Kestrel", "create": True, "group": "Harbour Crew", "auto_share": True},
+    )
+    assert not res.is_error, res
+    assert json.loads(post.calls.last.request.content) == {"name": "Kestrel", "group_id": 4}
+    assert json.loads(put.calls.last.request.content) == {"auto_share_on_apply": True}
+    assert res.structured_content["created"] is True
+    assert res.structured_content["group"] == "Harbour Crew"
+    assert res.structured_content["auto_share"] is True
+
+
+async def test_tag_summary_prompt_only(api: respx.MockRouter, write_client: Client[Any]) -> None:
+    api.get("/tags").respond(json={"tags": [KESTREL]})
+    put = api.put("/tags/2").respond(json={**KESTREL, "custom_prompt": "Short."})
+    count = api.get("/recordings")
+    res = await call(write_client, "speakr_tag_update", {"tag": "kestrel", "summary_prompt": "Short."})
+    assert not res.is_error, res
+    assert json.loads(put.calls.last.request.content) == {"custom_prompt": "Short."}
+    assert res.structured_content["summary_prompt"] == "Short."
+    assert not count.called
+    assert "recordings" not in res.structured_content
+
+
+async def test_tag_ambiguous_name_refused(api: respx.MockRouter, write_client: Client[Any]) -> None:
+    api.get("/tags").respond(json={"tags": [KESTREL, {**KESTREL, "id": 3, "is_group_tag": True, "group_id": 4}]})
+    put = api.put("/tags/2")
+    res = await call(write_client, "speakr_tag_update", {"tag": "Kestrel", "summary_prompt": "x"})
+    assert res.is_error
+    assert "ambiguous" in res.content[0].text
+    assert not put.called
+
+
+async def test_tag_unknown_suggests(api: respx.MockRouter, write_client: Client[Any]) -> None:
+    api.get("/tags").respond(json={"tags": [KESTREL]})
+    res = await call(write_client, "speakr_tag_update", {"tag": "Kestrle", "summary_prompt": "x"})
+    assert res.is_error
+    assert "Kestrel" in res.content[0].text
+
+
+async def test_tag_sharing_change_counts_recordings(api: respx.MockRouter, write_client: Client[Any]) -> None:
+    api.get("/tags").respond(json={"tags": [{**KESTREL, "group_id": 4}]})
+    api.get("/users/me").respond(json=ME)
+    api.put("/tags/2").respond(
+        json={**KESTREL, "group_id": 4, "group_name": "Harbour Crew", "auto_share_on_apply": True}
+    )
+    count = api.get("/recordings").respond(json={"recordings": [], "pagination": {"total": 7}})
+    res = await call(write_client, "speakr_tag_update", {"tag": "Kestrel", "auto_share": True})
+    assert not res.is_error, res
+    assert count.calls.last.request.url.params["tag_id"] == "2"
+    assert res.structured_content["recordings"] == 7
+    assert (
+        "7 recordings with the tag are now shared with every member of Harbour Crew" in res.structured_content["note"]
+    )
+
+
+async def test_tag_without_share_scope_names_it(api: respx.MockRouter, write_client: Client[Any]) -> None:
+    api.get("/tags").respond(json={"tags": [{**KESTREL, "group_id": 4}]})
+    api.put("/tags/2").respond(403, json={"error": "scope", "code": "insufficient_scope"})
+    res = await call(write_client, "speakr_tag_update", {"tag": "Kestrel", "auto_share": True})
+    assert res.is_error
+    assert "'share' scope" in res.content[0].text
+
+
+async def test_tag_nothing_to_change_refused(api: respx.MockRouter, write_client: Client[Any]) -> None:
+    res = await call(write_client, "speakr_tag_update", {"tag": "Client"})
+    assert res.is_error
+    assert "Nothing to change" in res.content[0].text

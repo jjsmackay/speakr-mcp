@@ -135,5 +135,5 @@ async def mcp_client(api: respx.MockRouter, make_server: ServerFactory) -> Async
 
 @pytest.fixture
 async def write_client(api: respx.MockRouter, make_server: ServerFactory) -> AsyncIterator[Client[Any]]:
-    async with Client(make_server(write_tools_enabled=True)) as client:
+    async with Client(make_server(write_tools_enabled=True, config_tools_enabled=True)) as client:
         yield client

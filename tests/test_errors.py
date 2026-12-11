@@ -154,3 +154,57 @@ async def test_oauth_missing_scope_through_a_tool(api: respx.MockRouter, signed_
     assert f"'{CLIENT_ID}'" in text
     assert "SPEAKR_API_TOKEN" not in text
     assert upstream not in text
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "route"),
+    [
+        ("speakr_folder_update", {"folder": "Harbour", "hotwords": "Kestrel"}, "folders"),
+        ("speakr_tag_update", {"tag": "Kestrel", "summary_prompt": "Short."}, "tags"),
+    ],
+)
+async def test_config_group_admin_403(
+    api: respx.MockRouter, write_client: Client[Any], tool: str, args: dict[str, Any], route: str
+) -> None:
+    body = {"error": "Only group admins can edit this", "code": f"group_{route[:-1]}_edit_admin_only"}
+    api.get("/folders").respond(json=[{"id": 9, "name": "Harbour"}])
+    api.get("/tags").respond(json={"tags": [{"id": 2, "name": "Kestrel"}]})
+    api.patch("/folders/9").respond(403, json=body)
+    api.put("/tags/2").respond(403, json=body)
+    text = await call_error(write_client, tool, args)
+    assert "not an admin of that group" in text
+    assert "speakr_settings_get" in text
+
+
+async def test_config_share_scope_403_names_share(api: respx.MockRouter, write_client: Client[Any]) -> None:
+    api.get("/folders").respond(json=[{"id": 9, "name": "Harbour", "group_id": 4}])
+    api.patch("/folders/9").respond(403, json={"error": "needs share", "code": "insufficient_scope"})
+    text = await call_error(write_client, "speakr_folder_update", {"folder": "Harbour", "auto_share": True})
+    assert "'share' scope" in text
+
+
+async def test_config_folders_disabled_403(api: respx.MockRouter, write_client: Client[Any]) -> None:
+    api.get("/folders").respond(json=[])
+    api.post("/folders").respond(403, json={"error": "Folders are turned off", "code": "folders_disabled"})
+    text = await call_error(write_client, "speakr_folder_update", {"folder": "Harbour", "create": True})
+    assert "turned off on this Speakr instance" in text
+
+
+async def test_other_403_mentioning_group_admin_is_generic(api: respx.MockRouter, write_client: Client[Any]) -> None:
+    api.get("/folders").respond(json=[{"id": 9, "name": "Harbour"}])
+    api.patch("/folders/9").respond(403, json={"error": "Ask a group admin", "code": "folder_edit_denied"})
+    text = await call_error(write_client, "speakr_folder_update", {"folder": "Harbour", "hotwords": "Kestrel"})
+    assert "not an admin of that group" not in text
+    assert "lacks edit access" in text
+
+
+def test_config_sign_in_share_scope_names_sso() -> None:
+    err = speakr_error(
+        403,
+        {"code": "insufficient_scope", "required_scopes": ["share"]},
+        scope="share",
+        not_found="x",
+        client_id=CLIENT_ID,
+    )
+    assert "'share' scope" in str(err)
+    assert "SSO_API_SCOPES" in str(err)

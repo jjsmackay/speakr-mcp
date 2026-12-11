@@ -12,7 +12,7 @@ from fastmcp import Client
 
 from speakr_mcp.server import ALL_TOOLS
 from speakr_mcp.tools_read import READ_TOOLS
-from speakr_mcp.tools_write import WRITE_TOOLS
+from speakr_mcp.tools_write import CONFIG_TOOLS, WRITE_TOOLS
 
 BUDGET_FILE = Path(__file__).resolve().parents[1] / "tool_budget.json"
 HINTS = ("read_only_hint", "destructive_hint", "idempotent_hint", "open_world_hint")
@@ -28,6 +28,13 @@ async def test_every_tool_classified_once(api: respx.MockRouter, write_client: C
     unclassified = names - ALL_TOOLS
     assert not unclassified, f"Add these tools to READ_TOOLS or WRITE_TOOLS: {unclassified}"
     assert names == ALL_TOOLS, f"Classified but not registered: {ALL_TOOLS - names}"
+
+
+async def test_all_thirteen_tools_registered(api: respx.MockRouter, write_client: Client[Any]) -> None:
+    names = {t.name for t in await all_tools(api, write_client)}
+    assert len(ALL_TOOLS) == 13
+    assert names == ALL_TOOLS
+    assert CONFIG_TOOLS <= WRITE_TOOLS
 
 
 async def test_annotations_explicit(api: respx.MockRouter, write_client: Client[Any]) -> None:

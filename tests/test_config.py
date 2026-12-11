@@ -55,6 +55,15 @@ def test_write_flag_default_off() -> None:
     assert s.write_tools_enabled is True
 
 
+def test_config_flag_needs_write_flag() -> None:
+    base = {"SPEAKR_URL": "https://s.test", "SPEAKR_API_TOKEN": "t"}
+    assert Settings.from_env(base).config_tools_enabled is False
+    both = {**base, "SPEAKR_WRITE_TOOLS_ENABLED": "true", "SPEAKR_CONFIG_TOOLS_ENABLED": "true"}
+    assert Settings.from_env(both).config_tools_enabled is True
+    with pytest.raises(ConfigError, match="turn off config tools"):
+        Settings.from_env({**base, "SPEAKR_CONFIG_TOOLS_ENABLED": "true"})
+
+
 @pytest.mark.parametrize(
     ("env", "message"),
     [

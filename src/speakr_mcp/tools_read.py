@@ -12,25 +12,39 @@ from pydantic import Field
 
 from speakr_mcp.client import SpeakrClient
 from speakr_mcp.models import (
+    Capabilities,
     Citation,
     Event,
     Folder,
     FolderList,
+    GroupRole,
     InquireAnswer,
     Match,
+    ModelChoice,
     Processing,
     RecordingDetail,
     RecordingSpeaker,
     RecordingSummary,
     SearchResult,
     Segment,
+    SettingsResult,
     Speaker,
     SpeakerList,
     Tag,
     TagList,
     Transcript,
 )
-from speakr_mcp.output import ResponseFormat, clip, decode_cursor, encode_cursor, result, schema, utc
+from speakr_mcp.output import (
+    MAX_PROMPT_CHARS,
+    ResponseFormat,
+    clip,
+    decode_cursor,
+    encode_cursor,
+    folder_settings,
+    result,
+    schema,
+    utc,
+)
 
 READ = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False)
 # Inquire changes nothing, but the model's answer differs between calls.
@@ -47,6 +61,7 @@ READ_TOOLS = frozenset(
         "speakr_speakers_list",
         "speakr_tags_list",
         "speakr_folders_list",
+        "speakr_settings_get",
     }
 )
 
@@ -480,14 +495,28 @@ def register_read_tools(mcp: FastMCP, client: SpeakrClient) -> None:
 
     @mcp.tool(annotations=READ, output_schema=schema(TagList))
     async def speakr_tags_list(
+        response_format: Annotated[
+            ResponseFormat,
+            Field(description="detailed adds each tag's group, summary prompt, language and speaker counts"),
+        ] = "concise",
         cursor: Annotated[str | None, Field(description="next_cursor from the previous page")] = None,
     ) -> ToolResult:
         """List the Speakr tags this user can use, personal and group. Names work as the tag filter in the other tools."""
         items = sorted(await client.tags(fresh=True), key=lambda t: str(t.get("name", "")).casefold())
         chunk, nxt = _page_slice(items, cursor, "tags")
+        detailed = response_format == "detailed"
         out = TagList(
             tags=[
-                Tag(name=str(t.get("name")), is_group_tag=t.get("is_group_tag"), can_edit=t.get("can_edit"))
+                Tag(
+                    name=str(t.get("name")),
+                    is_group_tag=t.get("is_group_tag"),
+                    can_edit=t.get("can_edit"),
+                    group=t.get("group_name") if detailed else None,
+                    summary_prompt=clip(t.get("custom_prompt"), MAX_PROMPT_CHARS) if detailed else None,
+                    language=t.get("default_language") if detailed else None,
+                    min_speakers=t.get("default_min_speakers") if detailed else None,
+                    max_speakers=t.get("default_max_speakers") if detailed else None,
+                )
                 for t in chunk
             ],
             next_cursor=nxt,
@@ -496,6 +525,10 @@ def register_read_tools(mcp: FastMCP, client: SpeakrClient) -> None:
 
     @mcp.tool(annotations=READ, output_schema=schema(FolderList))
     async def speakr_folders_list(
+        response_format: Annotated[
+            ResponseFormat,
+            Field(description="detailed adds each folder's hotwords, prompts, language, speaker counts and auto-share"),
+        ] = "concise",
         cursor: Annotated[str | None, Field(description="next_cursor from the previous page")] = None,
     ) -> ToolResult:
         """List the Speakr folders this user can see, personal and group. Names work as the folder filter in the other tools."""
@@ -503,6 +536,7 @@ def register_read_tools(mcp: FastMCP, client: SpeakrClient) -> None:
         names = {f.get("id"): f.get("name") for f in items}
         items = sorted(items, key=lambda f: str(f.get("name", "")).casefold())
         chunk, nxt = _page_slice(items, cursor, "folders")
+        detailed = response_format == "detailed"
         out = FolderList(
             folders=[
                 Folder(
@@ -511,6 +545,7 @@ def register_read_tools(mcp: FastMCP, client: SpeakrClient) -> None:
                     is_group_folder=f.get("is_group_folder"),
                     group=f.get("group_name"),
                     recording_count=f.get("recording_count"),
+                    **(folder_settings(f) if detailed else {}),
                 )
                 for f in chunk
             ],
@@ -518,3 +553,45 @@ def register_read_tools(mcp: FastMCP, client: SpeakrClient) -> None:
             note=None if items else "No folders. Folders may be turned off on this Speakr instance.",
         )
         return result(out, f"{len(out.folders)} of {len(items)} folder(s)")
+
+    @mcp.tool(annotations=READ, output_schema=schema(SettingsResult))
+    async def speakr_settings_get() -> ToolResult:
+        """Show the transcription connector and your groups: whether the connector uses hotwords, an initial prompt
+        and speaker counts, the models you can pick, and each group you belong to with your role. Check it before
+        setting hotwords or putting a folder or tag in a group."""
+        data = await client.transcription()
+        me = await client.me(fresh=True)
+        caps = data.get("capabilities")
+        connector = data.get("connector")
+        notes = [
+            "Hotwords set on a tag in the web UI beat a folder's hotwords, and this server cannot read them: "
+            "check tags in the web UI."
+        ]
+        if connector is None:
+            notes.insert(0, "No connector is reported (legacy transcription), so hotword support is unknown.")
+        elif isinstance(caps, dict) and caps.get("hotwords") is False:
+            notes.insert(0, "This connector ignores hotwords, so hotwords on a folder or a run have no effect.")
+        out = SettingsResult(
+            connector=connector,
+            capabilities=(
+                Capabilities(
+                    hotwords=caps.get("hotwords"),
+                    initial_prompt=caps.get("initial_prompt"),
+                    speaker_counts=caps.get("speaker_count_control"),
+                )
+                if isinstance(caps, dict)
+                else None
+            ),
+            models=[
+                ModelChoice(value=str(m.get("value")), label=m.get("label"))
+                for m in data.get("models") or []
+                if isinstance(m, dict)
+            ],
+            default_model=data.get("default_model"),
+            groups=[
+                GroupRole(name=str(m.get("group_name")), role=str(m.get("role")))
+                for m in me.get("group_memberships") or []
+            ],
+            note=" ".join(notes),
+        )
+        return result(out, f"Connector {connector or 'not reported'}; {len(out.groups)} group(s)")

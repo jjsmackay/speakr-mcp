@@ -65,6 +65,24 @@ async def test_read_only_token_warns_about_process(caplog: pytest.LogCaptureFixt
     assert TOKEN not in caplog.text
 
 
+async def test_config_tools_warn_without_share(caplog: pytest.LogCaptureFixture) -> None:
+    settings = make_settings(write_tools_enabled=True, config_tools_enabled=True)
+    with respx.mock(base_url=API) as api:
+        api.get("/tokens/current").respond(json={"name": "cfg", "scopes": ["read", "write", "process"]})
+        with caplog.at_level(logging.WARNING):
+            await check_token(settings)
+    assert "share" in caplog.text
+    assert TOKEN not in caplog.text
+
+
+async def test_no_share_warning_without_config_tools(caplog: pytest.LogCaptureFixture) -> None:
+    with respx.mock(base_url=API) as api:
+        api.get("/tokens/current").respond(json={"name": "w", "scopes": ["read", "write", "process"]})
+        with caplog.at_level(logging.WARNING):
+            await check_token(make_settings(write_tools_enabled=True))
+    assert "share" not in caplog.text
+
+
 def test_cli_exits_on_missing_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("SPEAKR_URL", raising=False)
     monkeypatch.delenv("SPEAKR_API_TOKEN", raising=False)

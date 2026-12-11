@@ -15,7 +15,7 @@ from speakr_mcp.client import SpeakrClient
 from speakr_mcp.config import ConfigError, Settings
 from speakr_mcp.errors import SpeakrRedirected, SpeakrUnreachable
 from speakr_mcp.tools_read import READ_TOOLS, register_read_tools
-from speakr_mcp.tools_write import WRITE_TOOLS, register_write_tools
+from speakr_mcp.tools_write import WRITE_TOOLS, register_config_tools, register_write_tools
 
 log = logging.getLogger("speakr_mcp")
 
@@ -43,6 +43,8 @@ def build_server(settings: Settings, client: SpeakrClient) -> FastMCP:
     register_read_tools(mcp, client)
     if settings.write_tools_enabled:
         register_write_tools(mcp, client)
+        if settings.config_tools_enabled:
+            register_config_tools(mcp, client)
     mcp.custom_route("/health", methods=["GET"], include_in_schema=False)(health)
     return mcp
 
@@ -82,9 +84,14 @@ async def check_token(settings: Settings, transport: httpx.AsyncBaseTransport | 
     log.info("Speakr token '%s' scopes: %s", token.get("name"), ", ".join(scopes))
     if scopes:
         needed = {"read"} | ({"write", "process"} if settings.write_tools_enabled else set())
+        if settings.config_tools_enabled:
+            needed.add("share")
         missing = needed - set(scopes)
         if "read" in missing:
             raise ConfigError("The Speakr token has no 'read' scope, so no tool can work. Create a token with 'read'.")
+        if "share" in missing:
+            log.warning("Token lacks 'share'; group and auto-share changes from the config tools will fail.")
+            missing.discard("share")
         if missing:
             log.warning("Token lacks scope(s) %s; tools that need them will return errors.", ", ".join(sorted(missing)))
         if "process" not in scopes:

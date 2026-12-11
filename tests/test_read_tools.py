@@ -468,3 +468,116 @@ async def test_recording_flags(api: respx.MockRouter, mcp_client: Client[Any]) -
     assert data["archived"] is True
     assert data["starred"] is True
     assert "inbox" not in data
+
+
+DETAILED_FOLDER = {
+    "id": 9,
+    "name": "Harbour",
+    "parent_id": None,
+    "is_group_folder": True,
+    "group_name": "Quarry",
+    "recording_count": 4,
+    "custom_prompt": "Focus on actions.",
+    "default_hotwords": "Kestrel, Larkspur",
+    "default_initial_prompt": "x" * 2500,
+    "default_language": "en",
+    "default_min_speakers": 2,
+    "default_max_speakers": 6,
+    "auto_share_on_apply": True,
+    "share_with_group_lead": False,
+}
+
+
+async def test_folders_detailed_shows_settings(api: respx.MockRouter, mcp_client: Client[Any]) -> None:
+    api.get("/folders").respond(json=[DETAILED_FOLDER])
+    data = sc(await mcp_client.call_tool("speakr_folders_list", {"response_format": "detailed"}))
+    folder = data["folders"][0]
+    assert folder["hotwords"] == "Kestrel, Larkspur"
+    assert folder["summary_prompt"] == "Focus on actions."
+    assert folder["auto_share"] is True
+    assert folder["share_with_group_lead"] is False
+    assert folder["language"] == "en"
+    assert (folder["min_speakers"], folder["max_speakers"]) == (2, 6)
+    assert len(folder["initial_prompt"]) == 2000
+    assert folder["initial_prompt"].endswith("…")
+
+
+async def test_folders_concise_shows_no_settings(api: respx.MockRouter, mcp_client: Client[Any]) -> None:
+    api.get("/folders").respond(json=[DETAILED_FOLDER])
+    folder = sc(await mcp_client.call_tool("speakr_folders_list", {}))["folders"][0]
+    assert folder == {
+        "name": "Harbour",
+        "is_group_folder": True,
+        "group": "Quarry",
+        "recording_count": 4,
+    }
+
+
+async def test_tags_detailed_shows_settings(api: respx.MockRouter, mcp_client: Client[Any]) -> None:
+    api.get("/tags").respond(
+        json={
+            "tags": [
+                {
+                    "id": 2,
+                    "name": "Kestrel",
+                    "is_group_tag": True,
+                    "can_edit": True,
+                    "group_name": "Quarry",
+                    "custom_prompt": "p" * 2500,
+                    "default_language": "en",
+                    "default_min_speakers": 2,
+                    "default_max_speakers": 4,
+                }
+            ]
+        }
+    )
+    tag = sc(await mcp_client.call_tool("speakr_tags_list", {"response_format": "detailed"}))["tags"][0]
+    assert tag["group"] == "Quarry"
+    assert len(tag["summary_prompt"]) == 2000
+    assert (tag["language"], tag["min_speakers"], tag["max_speakers"]) == ("en", 2, 4)
+    concise = sc(await mcp_client.call_tool("speakr_tags_list", {}))["tags"][0]
+    assert "summary_prompt" not in concise
+    assert "group" not in concise
+
+
+TRANSCRIPTION = {
+    "connector": "whisperx",
+    "capabilities": {"hotwords": True, "initial_prompt": True, "speaker_count_control": False},
+    "models": [{"value": "large-v3", "label": "Large v3"}],
+    "default_model": "large-v3",
+}
+ME = {
+    "group_memberships": [
+        {"group_id": 3, "group_name": "Quarry", "role": "member"},
+        {"group_id": 4, "group_name": "Harbour", "role": "admin"},
+    ]
+}
+
+
+async def test_settings_get(api: respx.MockRouter, mcp_client: Client[Any]) -> None:
+    api.get("/transcription").respond(json=TRANSCRIPTION)
+    api.get("/users/me").respond(json=ME)
+    data = sc(await mcp_client.call_tool("speakr_settings_get", {}))
+    assert data["connector"] == "whisperx"
+    assert data["capabilities"] == {"hotwords": True, "initial_prompt": True, "speaker_counts": False}
+    assert data["models"] == [{"value": "large-v3", "label": "Large v3"}]
+    assert data["default_model"] == "large-v3"
+    assert data["groups"] == [{"name": "Quarry", "role": "member"}, {"name": "Harbour", "role": "admin"}]
+    assert "tag in the web UI beat a folder" in data["note"]
+
+
+async def test_settings_get_null_connector(api: respx.MockRouter, mcp_client: Client[Any]) -> None:
+    api.get("/transcription").respond(json={"connector": None, "capabilities": {}, "models": []})
+    api.get("/users/me").respond(json={})
+    data = sc(await mcp_client.call_tool("speakr_settings_get", {}))
+    assert "connector" not in data
+    assert "legacy" in data["note"]
+
+
+async def test_settings_get_says_when_hotwords_ignored(api: respx.MockRouter, mcp_client: Client[Any]) -> None:
+    api.get("/transcription").respond(
+        json={"connector": "plain", "capabilities": {"hotwords": False, "initial_prompt": False}, "models": []}
+    )
+    api.get("/users/me").respond(json=ME)
+    data = sc(await mcp_client.call_tool("speakr_settings_get", {}))
+    assert "ignores hotwords" in data["note"]

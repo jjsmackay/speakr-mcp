@@ -20,6 +20,18 @@ BAD_REQUEST_FIXES = {
     ),
 }
 
+# Speakr's codes for a group change by someone who isn't an admin of the group.
+GROUP_ADMIN_CODES = frozenset(
+    {
+        "group_folder_create_admin_only",
+        "group_folder_edit_admin_only",
+        "group_tag_create_admin_only",
+        "group_tag_edit_admin_only",
+    }
+)
+# Speakr's codes for a refusal because a feature is off on the instance.
+FEATURE_OFF_CODES = frozenset({"folders_disabled", "group_folders_require_internal_sharing"})
+
 REPLACE_CREDENTIAL_HINT = (
     "Create a new token in Speakr under Account settings > API tokens and set SPEAKR_API_TOKEN, "
     "then restart the server."
@@ -75,6 +87,13 @@ def speakr_error(
         )
     if status == 403 and code == "feature_disabled":
         return ToolError(f"This feature is turned off on this Speakr instance: {detail or 'feature_disabled'}.")
+    if status == 403 and code in GROUP_ADMIN_CODES:
+        return ToolError(
+            f"Speakr says you are not an admin of that group: {detail}. Only a group admin can put a folder or "
+            "tag in a group or change a group's folders and tags. speakr_settings_get lists your groups and roles."
+        )
+    if status == 403 and code in FEATURE_OFF_CODES:
+        return ToolError(f"This feature is turned off on this Speakr instance: {detail or code}.")
     if status == 403:
         return ToolError(
             f"Speakr refused the request: {detail or 'forbidden'}. The token's user can see this item "

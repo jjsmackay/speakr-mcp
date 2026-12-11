@@ -86,6 +86,7 @@ READ_TOOL_ARGS: dict[str, dict[str, Any]] = {
     "speakr_speakers_list": {},
     "speakr_tags_list": {},
     "speakr_folders_list": {},
+    "speakr_settings_get": {},
 }
 
 
@@ -99,6 +100,8 @@ async def test_no_token_exchange_in_any_read_tool(
     api.get("/recordings/9/transcript").respond(json={"format": "json", "kind": "segments", "segments": []})
     api.post("/inquire").respond(json={"answer": "x", "citations": []})
     api.get("/speakers").respond(json={"speakers": []})
+    api.get("/transcription").respond(json={"connector": None, "capabilities": {}, "models": []})
+    api.get("/users/me").respond(json={"group_memberships": []})
     signed_in.as_person("person-a", TOKEN_A)
     for name, args in READ_TOOL_ARGS.items():
         res = await oauth_client.call_tool(name, args, raise_on_error=False)

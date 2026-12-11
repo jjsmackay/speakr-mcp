@@ -1,7 +1,7 @@
 {
-  "max_tokens": 6850,
-  "measured_tokens": 6229,
-  "measured_on": "2026-12-09",
-  "method": "len(json of name, description, input and output schema for every tool, write tools on) / 4",
+  "max_tokens": 7450,
+  "measured_tokens": 6768,
+  "measured_on": "2026-12-11",
+  "method": "len(json of name, description, input and output schema for every tool, write and config tools on) / 4",
   "note": "Raise max_tokens only in the change that needs it, and say why in the commit."
 }

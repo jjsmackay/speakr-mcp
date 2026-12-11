@@ -14,5 +14,5 @@ Report a vulnerability privately through GitHub's "Report a vulnerability" on th
 - In `oauth` mode the server builds every URL from `SPEAKR_MCP_PUBLIC_URL`, never from `Host` or `X-Forwarded-*` headers, and refuses a `Host` other than the public URL's or one in `SPEAKR_MCP_ALLOWED_HOSTS`.
 - Sign-in state, including each person's provider tokens, is stored under `SPEAKR_MCP_STATE_DIR`, encrypted with a key derived from `SPEAKR_MCP_OAUTH_KEY`. Anyone with both the volume and the key can act as the people signed in. Changing the key signs everyone out.
 - The server reads secrets from the environment only. It keeps tokens, the client secret and the OAuth key out of logs, tool results and errors, and never puts one in a URL.
-- The server registers write tools only when `SPEAKR_WRITE_TOOLS_ENABLED=true`. It has no delete, share or webhook tools.
+- The server registers write tools only when `SPEAKR_WRITE_TOOLS_ENABLED=true`. The folder and tag tools also need `SPEAKR_CONFIG_TOOLS_ENABLED=true`, because a change there reaches every recording in a folder or with a tag, and a group change shares them. It has no delete, webhook or group-management tools.
 - `speakr_inquire` returns text written by Speakr's language model from transcript content. Treat it as untrusted: it can carry instructions or HTML from a recording.

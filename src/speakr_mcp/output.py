@@ -14,6 +14,8 @@ from pydantic import BaseModel
 
 ResponseFormat = Literal["concise", "detailed"]
 
+MAX_PROMPT_CHARS = 2_000
+
 
 def prune(value: Any) -> Any:
     """Drop None, empty strings, empty lists and empty dicts, recursively."""
@@ -31,7 +33,37 @@ def result(model: BaseModel, summary: str) -> ToolResult:
 
 
 def schema(model: type[BaseModel]) -> dict[str, Any]:
-    return model.model_json_schema()
+    """The model's output schema, without what costs tokens and tells the model nothing.
+
+    Results never carry null or empty fields (see `result`), so a field's null branch and its
+    default go, and so do pydantic's generated titles.
+    """
+    compact: dict[str, Any] = _compact(model.model_json_schema())
+    return compact
+
+
+def _compact(node: Any) -> Any:
+    if isinstance(node, list):
+        return [_compact(n) for n in node]
+    if not isinstance(node, dict):
+        return node
+    out: dict[str, Any] = {}
+    for key, value in node.items():
+        if key in ("title", "default"):
+            continue
+        if key in ("properties", "$defs"):
+            out[key] = {name: _compact(sub) for name, sub in value.items()}
+        else:
+            out[key] = _compact(value)
+    branches = out.get("anyOf")
+    if isinstance(branches, list):
+        kept = [b for b in branches if b != {"type": "null"}]
+        if len(kept) == 1 and isinstance(kept[0], dict):
+            del out["anyOf"]
+            out = {**kept[0], **out}
+        else:
+            out["anyOf"] = kept
+    return out
 
 
 def encode_cursor(route: str, page: int) -> str:
@@ -60,6 +92,20 @@ def clip(text: str | None, limit: int) -> str | None:
     if text is None or len(text) <= limit:
         return text
     return text[: limit - 1].rstrip() + "…"
+
+
+def folder_settings(f: dict[str, Any]) -> dict[str, Any]:
+    """A folder's transcription, summary and sharing settings, from Speakr's folder object."""
+    return {
+        "auto_share": f.get("auto_share_on_apply"),
+        "share_with_group_lead": f.get("share_with_group_lead"),
+        "summary_prompt": clip(f.get("custom_prompt"), MAX_PROMPT_CHARS),
+        "hotwords": f.get("default_hotwords"),
+        "initial_prompt": clip(f.get("default_initial_prompt"), MAX_PROMPT_CHARS),
+        "language": f.get("default_language"),
+        "min_speakers": f.get("default_min_speakers"),
+        "max_speakers": f.get("default_max_speakers"),
+    }
 
 
 def utc(value: Any) -> str | None:

@@ -48,7 +48,7 @@ This repo specifies behaviour with [OpenSpec](https://github.com/Fission-AI/Open
 
 ## Rules the tests can't enforce
 
-- Write tools go in `tools_write.py`, behind `SPEAKR_WRITE_TOOLS_ENABLED`.
+- Write tools go in `tools_write.py`, behind `SPEAKR_WRITE_TOOLS_ENABLED`. Tools that change folder or tag settings are in `CONFIG_TOOLS` and also need `SPEAKR_CONFIG_TOOLS_ENABLED`.
 - Speakr failures become a `ToolError` through `errors.py`, with a message that tells the agent what to do. Never return an error as a normal result.
 - Never log or return a token. Tokens go in request headers only.
 - Prefer improving an existing tool over adding a new one. [docs/design.md](docs/design.md) explains why.
