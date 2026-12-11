@@ -12,7 +12,7 @@ Teams share meetings in Speakr by filing them in a group folder or tagging them 
 - A refusal for the missing `share` scope explains that the folder or tag would share the recording, and how to file it without sharing.
 - Tool descriptions tell agents how to share with a group (pick a folder or tag that auto-shares) and to check before filing a meeting into one.
 
-Out of scope: sharing with one person and listing who can see a recording. Speakr's v1 API has no routes for either; an upstream feature request asks for them. A `speakr_recording_share` tool follows once they exist.
+Out of scope: sharing with one person and listing who can see a recording. Speakr's v1 API has no routes for either. A `speakr_recording_share` tool follows once they exist.
 
 ## Capabilities
 
