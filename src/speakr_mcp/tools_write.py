@@ -466,7 +466,10 @@ def register_config_tools(mcp: FastMCP, client: SpeakrClient) -> None:
         if existing is None and not create:
             if not folders:
                 raise ToolError(f"There are no folders yet. Pass create: true to make {name!r}.")
-            await client.resolve_folders([name])  # unknown name: fails with the closest names
+            try:
+                await client.resolve_folders([name])  # unknown name: fails with the closest names
+            except ToolError as err:
+                raise ToolError(f"{err} To make a new folder {name!r}, pass create: true.") from None
             raise ToolError(f"No folder named {name!r}. Pass create: true to make it.")  # pragma: no cover
         if existing is None and new_name is not None:
             raise ToolError("new_name renames a folder that exists. To create one, pass the name as folder.")
@@ -641,8 +644,8 @@ def register_config_tools(mcp: FastMCP, client: SpeakrClient) -> None:
             created=created,
             changed=[TAG_FIELD_NAMES.get(k, k) for k in changed],
             group=group_name,
-            auto_share=data.get("auto_share_on_apply"),
-            share_with_group_lead=data.get("share_with_group_lead"),
+            auto_share=data.get("auto_share_on_apply") if data.get("group_id") is not None else None,
+            share_with_group_lead=data.get("share_with_group_lead") if data.get("group_id") is not None else None,
             summary_prompt=clip(data.get("custom_prompt"), MAX_PROMPT_CHARS),
             recordings=count,
             note=" ".join(notes) or None,

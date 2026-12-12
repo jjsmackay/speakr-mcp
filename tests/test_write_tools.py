@@ -750,3 +750,21 @@ async def test_tag_nothing_to_change_refused(api: respx.MockRouter, write_client
     res = await call(write_client, "speakr_tag_update", {"tag": "Client"})
     assert res.is_error
     assert "Nothing to change" in res.content[0].text
+
+
+async def test_personal_folder_hides_share_flags(api: respx.MockRouter, write_client: Client[Any]) -> None:
+    # Speakr keeps both flags true on personal folders, where they do nothing.
+    before = folder(auto_share_on_apply=True, share_with_group_lead=True)
+    folders_then(api, [before], [{**before, "default_hotwords": "Kestrel"}])
+    api.patch("/folders/9").respond(json=before)
+    res = await call(write_client, "speakr_folder_update", {"folder": "Harbour", "hotwords": "Kestrel"})
+    assert not res.is_error, res
+    assert "auto_share" not in res.structured_content
+    assert "share_with_group_lead" not in res.structured_content
+
+
+async def test_unknown_folder_suggests_create(api: respx.MockRouter, write_client: Client[Any]) -> None:
+    folders_then(api, [folder()])
+    res = await call(write_client, "speakr_folder_update", {"folder": "Quarry", "hotwords": "Kestrel"})
+    assert res.is_error
+    assert "create: true" in res.content[0].text

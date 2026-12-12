@@ -95,10 +95,15 @@ def clip(text: str | None, limit: int) -> str | None:
 
 
 def folder_settings(f: dict[str, Any]) -> dict[str, Any]:
-    """A folder's transcription, summary and sharing settings, from Speakr's folder object."""
+    """A folder's transcription, summary and sharing settings, from Speakr's folder object.
+
+    Speakr keeps the share flags on personal folders too, where they do nothing, so they are
+    shown only for a group folder.
+    """
+    grouped = f.get("group_id") is not None
     return {
-        "auto_share": f.get("auto_share_on_apply"),
-        "share_with_group_lead": f.get("share_with_group_lead"),
+        "auto_share": f.get("auto_share_on_apply") if grouped else None,
+        "share_with_group_lead": f.get("share_with_group_lead") if grouped else None,
         "summary_prompt": clip(f.get("custom_prompt"), MAX_PROMPT_CHARS),
         "hotwords": f.get("default_hotwords"),
         "initial_prompt": clip(f.get("default_initial_prompt"), MAX_PROMPT_CHARS),

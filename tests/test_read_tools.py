@@ -483,6 +483,7 @@ DETAILED_FOLDER = {
     "default_language": "en",
     "default_min_speakers": 2,
     "default_max_speakers": 6,
+    "group_id": 4,
     "auto_share_on_apply": True,
     "share_with_group_lead": False,
 }
